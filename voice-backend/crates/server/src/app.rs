@@ -27,7 +27,8 @@ use crate::{
     error::ApiError,
     middleware::{authenticate, track_http},
     routes::{
-        admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, plivo, stats, users,
+        admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, mcp, plivo, stats,
+        users,
     },
     state::AppState,
 };
@@ -150,7 +151,14 @@ pub fn build_router(state: AppState) -> Router {
                 .get(kb::list_documents)
                 .layer(DefaultBodyLimit::max(kb::MAX_UPLOAD_BYTES + 64 * 1024)),
         )
-        .route("/v1/knowledge-bases/{id}/search", post(kb::search));
+        .route("/v1/knowledge-bases/{id}/search", post(kb::search))
+        // MCP for assistants: same keys, same permissions, per tool.
+        .route(
+            "/mcp",
+            post(mcp::post)
+                .get(mcp::not_allowed)
+                .delete(mcp::not_allowed),
+        );
     if state.config.is_local() {
         api = api.route("/v1/dev/sim-calls", post(calls::create_sim_call));
     }

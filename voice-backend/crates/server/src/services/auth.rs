@@ -221,6 +221,8 @@ pub fn required_perm(method: &Method, route: &str) -> Perm {
         "/v1/desk/ticket" => return Perm::Read,
         // A search is a read, even though it is a POST.
         "/v1/knowledge-bases/{id}/search" => return Perm::Read,
+        // Each MCP tool checks its own permission.
+        "/mcp" => return Perm::Read,
         _ => {}
     }
     if *method == Method::GET || *method == Method::HEAD {

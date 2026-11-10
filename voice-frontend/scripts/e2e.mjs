@@ -214,10 +214,29 @@ check(r.status === 200 && Array.isArray(r.json?.users), "team list");
 r = await req("POST", "/api/v1/api-keys", { body: { name: "e2e", scopes: ["read"] } });
 check(r.status === 201 && r.json.key?.startsWith("vk_"), "API key created and shown once");
 const keyId = r.json.id;
+const readKey = r.json.key;
 r = await req("GET", "/api/v1/api-keys");
 check(r.json.keys.every((k) => !("key" in k)), "listed keys never include the secret");
+const BACKEND = process.env.BACKEND_URL ?? "http://127.0.0.1:8080";
+const mcp = async (key, method, params = {}) => {
+  const res = await fetch(`${BACKEND}/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+};
+let m = await mcp(readKey, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
+check(m.status === 200 && m.json?.result?.serverInfo?.name === "voice-agents", "MCP initialize with an API key", JSON.stringify(m.json));
+m = await mcp(readKey, "tools/list");
+const toolNames = m.json?.result?.tools?.map((t) => t.name) ?? [];
+check(toolNames.includes("get_call") && !toolNames.includes("place_call"), "MCP lists only read tools for a read key", toolNames.join(","));
+m = await mcp(readKey, "tools/call", { name: "list_agents", arguments: {} });
+check(m.json?.result?.isError === false && Array.isArray(m.json.result.structuredContent?.agents), "MCP list_agents tool");
 r = await req("DELETE", `/api/v1/api-keys/${keyId}`);
 check(r.status === 204, "API key revoked");
+m = await mcp(readKey, "ping");
+check(m.status === 401, "MCP refuses a revoked key", String(m.status));
 
 // --- billing ---------------------------------------------------------------------
 r = await req("GET", "/api/v1/billing");

@@ -84,6 +84,15 @@ curl -s -X POST localhost:8080/v1/knowledge-bases/<kb_id>/search -H 'X-API-Key: 
 | DELETE | `/v1/knowledge-bases/{id}/documents/{doc}` | Delete one document and its chunks. |
 | POST | `/v1/knowledge-bases/{id}/search` | Debug search. |
 | POST | `/v1/dev/sim-calls` | `APP_ENV=local` only: a call without Plivo, for `voice-sim`. |
+| POST | `/v1/auth/login`, `/v1/auth/logout`; GET `/v1/me` | Username/password sign-in (token `vs_…`) and who is signed in. |
+| GET, POST, DELETE | `/v1/api-keys` | Organisation API keys (`vk_…`, scopes read / call / manage; the secret is shown once). |
+| GET, PUT | `/v1/numbers`, `/v1/ivr-menus` | Business numbers and their route; IVR menus (press 1/2/3) and a spoken preview. |
+| GET, POST, PUT, DELETE | `/v1/teams` | Call teams: who gets offered incoming calls, in what order, and the fallback. |
+| POST | `/v1/desk/ticket`, WS `/desk/ws?ticket=` | Staff screen: presence, call offers, accept/decline. |
+| POST | `/v1/desk/calls` | Click-to-call: rings the staff member's mobile, then the customer from the business number. |
+| GET | `/v1/live` | Calls in progress with their stage, and each staff member's state. |
+| GET | `/v1/billing`, `/v1/billing/ledger`, `/v1/billing/statement.csv` | Balance, rates, month usage, ledger and statement. |
+| POST | `/mcp` | MCP server (streamable HTTP, JSON replies). Same keys; tools filtered by scope. |
 | POST | `/plivo/{answer,ring,hangup,recording,stream-status}/{id}` | Plivo webhooks. `X-Plivo-Signature-V3` is checked; unsigned requests are rejected. |
 | WS | `/plivo/stream/{id}?t=<token>` | Bidirectional call audio. The token is per call, derived with HMAC. |
 | GET | `/healthz`, `/readyz`, `/metrics` | Health checks and Prometheus metrics. |
@@ -91,6 +100,16 @@ curl -s -X POST localhost:8080/v1/knowledge-bases/<kb_id>/search -H 'X-API-Key: 
 Errors are returned as `{"error": {"code": "...", "message": "..."}}`. The `code` values are stable:
 - `bad_request`, `unauthorized`, `invalid_signature`, `not_found`, `conflict`, `payload_too_large`, `rate_limited`
 - `outside_call_hours`, `provider_not_configured`, `provider_error`, `unavailable`, `internal`
+
+### MCP (AI assistants)
+
+`POST /mcp` speaks the Model Context Protocol, authenticated with an organisation key:
+
+```sh
+claude mcp add --transport http voice https://<host>/mcp --header "Authorization: Bearer vk_…"
+```
+
+Tools: `list_agents`, `place_call`, `get_call`, `list_calls`, `hangup_call`, `list_knowledge_bases`, `search_knowledge`, `live_status`, `list_ivr_menus` (read or call scope) and `get_usage` (manage). Each tool runs the same code as its REST route, so it only sees the key's organisation.
 
 ## Reporting to the CRM
 

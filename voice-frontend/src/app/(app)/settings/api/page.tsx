@@ -261,6 +261,26 @@ export default function ApiKeysPage() {
           />
         </CardContent>
       </Card>
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>Connect an AI assistant (MCP)</CardTitle>
+          <CardDescription>
+            Claude, Cursor and other MCP clients can list agents, place calls, read transcripts and summaries, and see live calls. A key with Read access only gets the read
+            tools; placing or ending calls needs Read and place calls.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3">
+          <p className="text-sm font-medium">Claude Code</p>
+          <Snippet code={`claude mcp add --transport http voice ${base}/mcp \\\n  --header "Authorization: Bearer vk_your_key"`} />
+          <p className="text-sm font-medium">Other clients (JSON config)</p>
+          <Snippet
+            code={JSON.stringify({ mcpServers: { voice: { type: "http", url: `${base}/mcp`, headers: { Authorization: "Bearer vk_your_key" } } } }, null, 2)}
+          />
+          <p className="text-xs text-muted-foreground">
+            Tools: list_agents, place_call, get_call, list_calls, hangup_call, list_knowledge_bases, search_knowledge, live_status, list_ivr_menus, get_usage (Full access keys).
+          </p>
+        </CardContent>
+      </Card>
     </>
   );
 }
