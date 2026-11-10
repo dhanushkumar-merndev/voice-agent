@@ -9,8 +9,8 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
-    http::StatusCode,
-    response::Response,
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use common::{
@@ -29,6 +29,7 @@ use crate::{
         billing::{self, Kind},
         bridge::{self, ClickCall},
         desk::{Busy, Reply, Staff},
+        hold_sound::{self, HoldSound},
         ivr::{self, Action},
         queue,
         registry::{CallPlan, CallSlot, LegPlan},
@@ -560,4 +561,52 @@ pub async fn delete_team(
         return Err(AppError::not_found("team not found").into());
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+// --- hold sound ---------------------------------------------------------------
+
+/// `GET /v1/hold-sound`: what callers and staff hear while a call connects.
+pub async fn get_hold_sound(State(state): State<AppState>, p: Principal) -> ApiResult<Json<Value>> {
+    let sound = hold_sound::for_tenant(&state, p.tenant).await;
+    Ok(Json(json!({ "hold_sound": sound.as_str() })))
+}
+
+#[derive(Deserialize)]
+struct SetHoldSound {
+    hold_sound: String,
+}
+
+/// `PUT /v1/hold-sound` `{hold_sound: "music" | "ringing"}`.
+pub async fn set_hold_sound(
+    State(state): State<AppState>,
+    p: Principal,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let req: SetHoldSound = parse(&body)?;
+    let Some(sound) = HoldSound::parse(&req.hold_sound) else {
+        return Err(AppError::bad_request("`hold_sound` must be music or ringing").into());
+    };
+    sqlx::query("UPDATE tenants SET hold_sound = $2, updated_at = now() WHERE id = $1")
+        .bind(p.tenant.0)
+        .bind(sound.as_str())
+        .execute(&state.db)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(json!({ "hold_sound": sound.as_str() })))
+}
+
+/// `GET /v1/hold-sound/preview/{sound}`: one loop as a WAV, to listen to.
+pub async fn preview_hold_sound(Path(sound): Path<String>) -> ApiResult<Response> {
+    let Some(sound) = HoldSound::parse(&sound) else {
+        return Err(AppError::new(ErrorCode::NotFound, "no such hold sound").into());
+    };
+    let wav = audio::wav::mulaw_wav(&sound.clip());
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/wav"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
+        ],
+        wav,
+    )
+        .into_response())
 }

@@ -53,8 +53,8 @@ pub fn ringback() -> Bytes {
     Bytes::from(samples)
 }
 
-/// Ringback on one side while something else happens; also notices that
-/// side hanging up.
+/// The organisation's hold sound (music or ringing) on one side while
+/// something else happens; also notices that side hanging up.
 pub struct Hold {
     playout: Playout,
     events: mpsc::Receiver<PlayoutEvent>,
@@ -63,13 +63,14 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// Starts the tone.
-    pub async fn start(state: &AppState, media: &Media) -> Self {
+    /// Starts the organisation's hold sound.
+    pub async fn start(state: &AppState, tenant: TenantId, media: &Media) -> Self {
+        let tone = super::hold_sound::for_tenant(state, tenant).await.clip();
         let (playout, events) = Playout::spawn(media.tx.clone(), state.pipeline.playout_lead);
         let mut hold = Self {
             playout,
             events,
-            tone: ringback(),
+            tone,
             next: 2_000_000,
         };
         hold.replay().await;
@@ -515,7 +516,7 @@ pub async fn click_session(state: AppState, c: ClickCall) {
             return fail("staff_no_answer").await;
         }
     };
-    // Staff on the line: tell them, ring the customer, ringback meanwhile.
+    // Staff on the line: tell them, ring the customer, hold sound meanwhile.
     state.desk.set_busy(
         user,
         super::desk::Busy::OnCall(call),
@@ -523,7 +524,7 @@ pub async fn click_session(state: AppState, c: ClickCall) {
     );
     slot.set_stage(super::registry::Stage::now("dialing"));
     tell(&state, tenant, "en-IN", "Connecting your call.", &mut staff).await;
-    let mut hold = Hold::start(&state, &staff).await;
+    let mut hold = Hold::start(&state, tenant, &staff).await;
     let dialed = super::calls::dial(&state, &slot, &c.to, Some(&c.from), c.ring_secs).await;
     if dialed.is_err() {
         hold.stop(&staff).await;

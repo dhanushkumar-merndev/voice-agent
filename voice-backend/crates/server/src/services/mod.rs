@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod calls;
 pub mod crm;
 pub mod desk;
+pub mod hold_sound;
 pub mod idempotency;
 pub mod inbound;
 pub mod ivr;

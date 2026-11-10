@@ -1,4 +1,4 @@
-//! A caller waiting for a team: ringback, screen offers (least-called
+//! A caller waiting for a team: hold music or ringing, screen offers (least-called
 //! first, `offer_secs` each, or everyone at once), then the accepting staff
 //! member's mobile is rung and the two are connected.
 
@@ -193,7 +193,7 @@ pub async fn run(
         .execute(&state.db)
         .await;
     slot.set_stage(Stage::now("queue"));
-    let mut hold = Hold::start(state, media).await;
+    let mut hold = Hold::start(state, slot.tenant, media).await;
     let deadline = Instant::now() + Duration::from_secs(team.max_wait_secs.max(15) as u64);
     let with_phone: Vec<&Member> = members.iter().filter(|m| m.phone.is_some()).collect();
     let mut tried: HashSet<Uuid> = HashSet::new();
