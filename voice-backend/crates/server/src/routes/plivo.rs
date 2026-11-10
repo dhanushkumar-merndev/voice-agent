@@ -22,7 +22,7 @@ use telephony::{signature, xml};
 
 use crate::{
     error::{ApiError, ApiResult},
-    services::{calls, postcall, util::stream_token},
+    services::{calls, crm, postcall, util::stream_token},
     state::AppState,
 };
 
@@ -89,6 +89,7 @@ pub async fn answer(
         .execute(&state.db)
         .await
         .map_err(AppError::from)?;
+        crm::call_answered(&state, id);
 
         // Record the whole call. Plivo's default time limit is 60 s.
         if let Some(plivo) = state.plivo.clone() {
@@ -174,10 +175,14 @@ pub async fn hangup(
     .await
     .map_err(AppError::from)?;
     // Unanswered calls never stream: drop the slot (and any prewarmed sockets).
-    if let Some(slot) = state.calls.get(id) {
-        if !slot.streaming.load(std::sync::atomic::Ordering::Relaxed) {
-            state.calls.remove(id);
-        }
+    let streaming = state
+        .calls
+        .get(id)
+        .is_some_and(|slot| slot.streaming.load(std::sync::atomic::Ordering::Relaxed));
+    if !streaming {
+        state.calls.remove(id);
+        // A streamed call reports through `postcall` once it is transcribed.
+        crm::call_ended(&state, id, status, duration);
     }
     if let Some(uuid) = form.get("CallUUID") {
         tokio::spawn(postcall::fetch_telephony_cost(

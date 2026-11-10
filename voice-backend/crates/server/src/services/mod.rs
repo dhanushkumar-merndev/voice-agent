@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod booking;
 pub mod calls;
+pub mod crm;
 pub mod idempotency;
 pub mod lines;
 pub mod postcall;

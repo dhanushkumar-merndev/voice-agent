@@ -187,13 +187,30 @@ pub async fn validate(
             "`booking` needs a valid config/booking.toml",
         ));
     }
-    if input.fields.len() > MAX_FIELDS {
+    clean_fields(&mut input.fields)?;
+    if let Some(kb) = input.knowledge_base_id {
+        let exists: Option<(uuid::Uuid,)> =
+            sqlx::query_as("SELECT id FROM knowledge_bases WHERE id = $1 AND tenant_id = $2")
+                .bind(kb.0)
+                .bind(tenant.0)
+                .fetch_optional(&state.db)
+                .await?;
+        if exists.is_none() {
+            return Err(AppError::not_found("knowledge base not found"));
+        }
+    }
+    Ok(input)
+}
+
+/// Trims a field list and rejects what extraction could not use.
+pub fn clean_fields(fields: &mut [LeadField]) -> Result<(), AppError> {
+    if fields.len() > MAX_FIELDS {
         return Err(AppError::bad_request(format!(
             "at most {MAX_FIELDS} `fields`"
         )));
     }
     let mut seen = std::collections::HashSet::new();
-    for f in &mut input.fields {
+    for f in fields.iter_mut() {
         f.key = f.key.trim().to_owned();
         f.label = f.label.trim().to_owned();
         f.description = f.description.trim().to_owned();
@@ -238,18 +255,7 @@ pub async fn validate(
             _ => f.options.clear(),
         }
     }
-    if let Some(kb) = input.knowledge_base_id {
-        let exists: Option<(uuid::Uuid,)> =
-            sqlx::query_as("SELECT id FROM knowledge_bases WHERE id = $1 AND tenant_id = $2")
-                .bind(kb.0)
-                .bind(tenant.0)
-                .fetch_optional(&state.db)
-                .await?;
-        if exists.is_none() {
-            return Err(AppError::not_found("knowledge base not found"));
-        }
-    }
-    Ok(input)
+    Ok(())
 }
 
 /// Loads one agent of the tenant.

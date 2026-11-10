@@ -157,6 +157,8 @@ pub struct Config {
     pub s3: S3Config,
     /// Plivo credentials.
     pub plivo: PlivoConfig,
+    /// The CRM that places calls and receives their results.
+    pub crm: CrmConfig,
     /// Sarvam STT/TTS settings.
     pub sarvam: SarvamConfig,
     /// LLM settings (Sarvam OpenAI-compatible API).
@@ -208,6 +210,15 @@ pub struct PlivoConfig {
     pub auth_token: Option<Secret>,
     /// `PLIVO_FROM_NUMBER`, the caller ID for outbound calls.
     pub from_number: Option<String>,
+}
+
+/// The CRM's Edge Functions. Optional: without them calls run standalone.
+#[derive(Debug, Clone)]
+pub struct CrmConfig {
+    /// `CRM_EDGE_BASE_URL`, e.g. `https://<ref>.supabase.co/functions/v1`.
+    pub edge_base_url: Option<String>,
+    /// `CRM_SERVICE_SECRET`, the CRM's `AI_AGENT_SERVICE_SECRET`.
+    pub service_secret: Option<Secret>,
 }
 
 /// Sarvam speech settings. The same key is also used by the LLM client.
@@ -443,6 +454,12 @@ impl Config {
                 auth_id: env.optional("PLIVO_AUTH_ID"),
                 auth_token: env.optional("PLIVO_AUTH_TOKEN").map(Secret::new),
                 from_number: env.optional("PLIVO_FROM_NUMBER"),
+            },
+            crm: CrmConfig {
+                edge_base_url: env
+                    .optional("CRM_EDGE_BASE_URL")
+                    .map(|url| url.trim_end_matches('/').to_owned()),
+                service_secret: env.optional("CRM_SERVICE_SECRET").map(Secret::new),
             },
             sarvam: SarvamConfig {
                 api_key: env.optional("SARVAM_API_KEY").map(Secret::new),

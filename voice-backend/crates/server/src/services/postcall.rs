@@ -95,6 +95,11 @@ pub async fn finalize(state: &AppState, slot: &CallSlot, outcome: CallOutcome) {
         .turns
         .iter()
         .any(|t| t.role == pipeline::Speaker::User);
+    if !has_user_turns {
+        let state = state.clone();
+        let id = slot.id;
+        tokio::spawn(async move { super::crm::report_result(&state, id, false).await });
+    }
     if has_user_turns {
         let clips = match state.config.sarvam.retranscribe_caller_turns {
             Retranscribe::All => caller_clips(&outcome),
@@ -108,6 +113,8 @@ pub async fn finalize(state: &AppState, slot: &CallSlot, outcome: CallOutcome) {
             if let Err(e) = extract(&state, id).await {
                 tracing::warn!(call = %id, error = %e, "lead extraction failed");
             }
+            // Before the review: the telecaller's next call waits on this.
+            super::crm::report_result(&state, id, true).await;
             if state.config.llm.review_calls {
                 if let Err(e) = super::training::review(&state, DEFAULT_TENANT, id, None).await {
                     tracing::warn!(call = %id, error = %e, "call review failed");
@@ -639,6 +646,7 @@ pub async fn store_recording(
         }
     }
     tracing::info!(%call, %key, bytes = audio.len(), "recording stored");
+    super::crm::recording_stored(&state, call, &key).await;
 }
 
 #[cfg(test)]

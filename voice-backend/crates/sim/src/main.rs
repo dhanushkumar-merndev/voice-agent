@@ -53,6 +53,9 @@ struct Args {
     /// becomes extra instructions only when given explicitly.
     #[arg(long)]
     agent_id: Option<String>,
+    /// Extra request fields as a JSON object, e.g. a `crm` reference.
+    #[arg(long)]
+    extra: Option<String>,
     /// Where to save the agent's audio.
     #[arg(long, default_value = "sim-out/agent.wav")]
     out: PathBuf,
@@ -98,6 +101,13 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(kb) = &args.knowledge_base_id {
         body["knowledge_base_id"] = json!(kb);
+    }
+    if let Some(extra) = &args.extra {
+        let extra: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(extra).context("--extra must be a JSON object")?;
+        for (key, value) in extra {
+            body[key] = value;
+        }
     }
     let created = Instant::now();
     let resp = http

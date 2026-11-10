@@ -25,12 +25,17 @@ use telephony::{
 use tokio::sync::{mpsc, watch};
 
 use super::{
+    agents::LeadField,
     booking::{BookOutcome, Booking},
+    crm::CrmRef,
     postcall,
     registry::CallSlot,
     util::{check_call_hours, is_e164, is_language, stream_token},
 };
 use crate::state::AppState;
+
+/// Plivo's ring time when the request does not set one.
+const DEFAULT_RING_TIMEOUT_SECS: u32 = 45;
 
 /// `POST /v1/calls` body.
 #[derive(Debug, Clone, Deserialize)]
@@ -79,6 +84,25 @@ pub struct CreateCall {
     /// Defaults to the agent's setting, else off.
     #[serde(default)]
     pub booking: Option<bool>,
+    /// The CRM call this one reports to (`services::crm`).
+    #[serde(default)]
+    pub crm: Option<CrmRef>,
+    /// Details to read from the transcript after the call, on top of the
+    /// agent's fields. Unlike those, they add nothing to the prompt: the
+    /// caller's own instructions say what to ask.
+    #[serde(default)]
+    pub extract_fields: Option<Vec<LeadField>>,
+    /// Language to open in when `language` is `auto`; the call still follows
+    /// the customer if they switch.
+    #[serde(default)]
+    pub initial_language: Option<String>,
+    /// Caller ID, E.164. Must be a number on the Plivo account. Defaults to
+    /// `PLIVO_FROM_NUMBER`.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Seconds to ring before giving up.
+    #[serde(default)]
+    pub ring_timeout_secs: Option<u32>,
 }
 
 /// Validates the request, prepares greeting audio and knowledge, stores
@@ -126,7 +150,30 @@ pub async fn create(
             .or(a.max_duration_secs.and_then(|d| u32::try_from(d).ok()));
     }
     let booking = req.booking.unwrap_or(false);
-    let fields = agent.as_ref().map(|a| a.fields.clone()).unwrap_or_default();
+    let mut fields = agent.as_ref().map(|a| a.fields.clone()).unwrap_or_default();
+    if let Some(link) = &req.crm {
+        link.validate()?;
+    }
+    if req.from.as_deref().is_some_and(|from| !is_e164(from)) {
+        return Err(AppError::bad_request(
+            "`from` must be an E.164 number like +918012345678",
+        ));
+    }
+    let ring_timeout = req.ring_timeout_secs.unwrap_or(DEFAULT_RING_TIMEOUT_SECS);
+    if !(10..=120).contains(&ring_timeout) {
+        return Err(AppError::bad_request(
+            "`ring_timeout_secs` must be between 10 and 120",
+        ));
+    }
+    if req
+        .initial_language
+        .as_deref()
+        .is_some_and(|l| l == "auto" || !is_language(l))
+    {
+        return Err(AppError::bad_request(
+            "`initial_language` must be a BCP-47 code like hi-IN",
+        ));
+    }
     if req.system_prompt.len() > 20_000 {
         return Err(AppError::bad_request(
             "`system_prompt` must be at most 20000 bytes",
@@ -196,6 +243,17 @@ pub async fn create(
     // The persona or agent, this call's extra instructions, the details
     // the agent should collect, then lessons from past calls (train.md).
     let collect = super::agents::collect_prompt(&fields);
+    if let Some(mut extra) = req.extract_fields.take() {
+        super::agents::clean_fields(&mut extra)?;
+        fields.extend(extra);
+        // Agent fields and these share one extraction schema.
+        let mut seen = std::collections::HashSet::new();
+        if !fields.iter().all(|f| seen.insert(f.key.as_str())) {
+            return Err(AppError::bad_request(
+                "`extract_fields` repeats a key the agent already collects",
+            ));
+        }
+    }
     let training = super::training::training_prompt(
         &state.assets.train,
         agent.as_ref().map_or("", |a| a.training_notes.as_str()),
@@ -272,13 +330,16 @@ pub async fn create(
     }
 
     let fixed_language = (language != "auto").then(|| language.clone());
-    let initial_language = fixed_language.clone().unwrap_or_else(|| {
-        if cfg.pipeline.default_language != "auto" {
-            cfg.pipeline.default_language.clone()
-        } else {
-            state.assets.voices.fallback_language.clone()
-        }
-    });
+    let initial_language = fixed_language
+        .clone()
+        .or_else(|| req.initial_language.clone())
+        .unwrap_or_else(|| {
+            if cfg.pipeline.default_language != "auto" {
+                cfg.pipeline.default_language.clone()
+            } else {
+                state.assets.voices.fallback_language.clone()
+            }
+        });
     let mut voice = state.assets.voices.resolve(
         &initial_language,
         &cfg.sarvam.tts_model,
@@ -343,8 +404,8 @@ pub async fn create(
     });
 
     sqlx::query(
-        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8))",
+        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown, crm_call_id, crm_context_token) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8), $14, $15)",
     )
     .bind(call_id.0)
     .bind(tenant.0)
@@ -359,6 +420,8 @@ pub async fn create(
     .bind(agent.as_ref().map(|a| a.id))
     .bind(sqlx::types::Json(&fields))
     .bind(greeting_tts_inr)
+    .bind(req.crm.as_ref().map(|c| c.call_id))
+    .bind(req.crm.as_ref().map(|c| c.context_token.as_str()))
     .execute(&state.db)
     .await?;
 
@@ -425,7 +488,7 @@ pub async fn create(
     }
 
     if !simulated {
-        if let Err(e) = dial(state, &slot, &req.to).await {
+        if let Err(e) = dial(state, &slot, &req.to, req.from.as_deref(), ring_timeout).await {
             state.calls.remove(call_id);
             sqlx::query("UPDATE calls SET status = 'failed', end_reason = $2, ended_at = now() WHERE id = $1")
                 .bind(call_id.0)
@@ -438,8 +501,15 @@ pub async fn create(
     Ok(slot)
 }
 
-async fn dial(state: &AppState, slot: &CallSlot, to: &str) -> Result<(), AppError> {
-    let (Some(plivo), Some(from)) = (&state.plivo, &state.config.plivo.from_number) else {
+async fn dial(
+    state: &AppState,
+    slot: &CallSlot,
+    to: &str,
+    from: Option<&str>,
+    ring_timeout: u32,
+) -> Result<(), AppError> {
+    let from = from.or(state.config.plivo.from_number.as_deref());
+    let (Some(plivo), Some(from)) = (&state.plivo, from) else {
         return Err(AppError::new(
             ErrorCode::ProviderNotConfigured,
             "Plivo is not configured",
@@ -461,7 +531,7 @@ async fn dial(state: &AppState, slot: &CallSlot, to: &str) -> Result<(), AppErro
             hangup_url: &hangup,
             hangup_method: "POST",
             time_limit: slot.max_duration_secs + 30,
-            ring_timeout: 45,
+            ring_timeout,
         })
         .await
         .map_err(|e| {

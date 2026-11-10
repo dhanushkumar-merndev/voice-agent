@@ -92,6 +92,27 @@ Errors are returned as `{"error": {"code": "...", "message": "..."}}`. The `code
 - `bad_request`, `unauthorized`, `invalid_signature`, `not_found`, `conflict`, `payload_too_large`, `rate_limited`
 - `outside_call_hours`, `provider_not_configured`, `provider_error`, `unavailable`, `internal`
 
+## Reporting to the CRM
+
+The Go Digital Marketing CRM places calls with `POST /v1/calls` and gets the results back here. It adds three request fields:
+
+- `crm`: `{call_id, context_token}`. Links this call to the CRM's call.
+- `extract_fields`: details to read from the transcript. They add nothing to the prompt, because the CRM's own prompt says what to ask.
+- `initial_language`: the language to open in when `language` is `auto`.
+
+Calls with `crm` then report back to `{CRM_EDGE_BASE_URL}/...`:
+
+| Function | Sent when | Body adds |
+| --- | --- | --- |
+| `provider-voice-ai-event` | `answered`: the customer picked up | |
+| `provider-voice-ai-event` | `ended`: the call ended with no conversation | `status`, `duration_seconds` |
+| `provider-voice-ai-event` | `recording`: the recording is stored | `recording_url`, signed for 1 hour |
+| `provider-ai-agent-result` | the call finished | `outcome`, `summary`, `answers`, `turns` |
+
+Each request carries `x-ai-agent-timestamp` and `x-ai-agent-signature: sha256=HMAC(CRM_SERVICE_SECRET, "{timestamp}.{body}")`. Failures of 5xx, 408 and 429 are retried after 2, 5, 15, 30 and 60 seconds. The extracted `call_outcome` field becomes the report's `outcome`.
+
+The CRM's setup steps are in its `docs/voice-ai-rollout.md`.
+
 ## How a call flows
 
 1. **`POST /v1/calls`**
