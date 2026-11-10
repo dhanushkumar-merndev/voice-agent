@@ -49,6 +49,14 @@ for size in $SIZES; do
   "${COMPOSE[@]}" run --rm -T load --check-offline || fail "the test network can reach the internet"
   echo "safety: no keys, fake providers, no internet: OK (₹0)"
 
+  # Organisations default to 10 calls at once; lift that so the test measures
+  # the server, not the per-organisation cap. (Retries while migrations run.)
+  for _ in $(seq 30); do
+    docker exec voice-stress-postgres-1 psql -qtA -U voice -d voice \
+      -c "UPDATE tenants SET max_concurrent_calls = 0" >/dev/null 2>&1 && break
+    sleep 1
+  done
+
   for n in $STEPS; do
     printf '  %3s calls at once ... ' "$n"
     stats="$OUT/stats-${cpus}cpu-${n}.txt"
