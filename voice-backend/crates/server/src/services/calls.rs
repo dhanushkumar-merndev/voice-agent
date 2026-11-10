@@ -915,19 +915,31 @@ pub async fn run_media(state: AppState, slot: Arc<CallSlot>, socket: WebSocket) 
         state: state.clone(),
         slot: slot.clone(),
     });
-    let outcome = pipeline::run_call(
+    // Its own task, so a bug in the pipeline ends only this call, and the
+    // phone line is still hung up and the call still saved.
+    let pipeline_task = tokio::spawn(pipeline::run_call(
         slot.params.clone(),
         state.pipeline.clone(),
         deps,
         tools,
-        control,
+        control.clone(),
         prewarmed,
         media_rx,
         out_tx,
         cmd_rx,
         state.lifecycle.shutdown_token(),
-    )
-    .await;
+    ));
+    let outcome = match pipeline_task.await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            tracing::error!(call = %slot.id, error = %e, "call pipeline crashed; hanging up");
+            control.hangup().await;
+            pipeline::CallOutcome {
+                end_reason: "internal_error".to_owned(),
+                ..Default::default()
+            }
+        }
+    };
 
     reader.abort();
     if tokio::time::timeout(Duration::from_secs(1), writer)

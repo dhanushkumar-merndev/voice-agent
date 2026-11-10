@@ -54,6 +54,30 @@ fn prometheus_builder() -> Result<PrometheusBuilder, BuildError> {
         )
 }
 
+/// Logs every panic through `tracing` (so it reaches the JSON log with the
+/// thread and location) and counts it in `voice_panics_total`. The release
+/// build unwinds, so only the panicking task ends; this makes it visible.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".to_owned());
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_owned();
+        metrics::counter!(common::metric_names::PANICS_TOTAL).increment(1);
+        tracing::error!(%message, %location, %thread, "panic");
+    }));
+}
+
 /// Spawns the periodic upkeep the Prometheus recorder needs to drain
 /// histogram buffers between scrapes.
 pub fn spawn_metrics_upkeep(handle: PrometheusHandle) {

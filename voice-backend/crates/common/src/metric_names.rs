@@ -37,8 +37,12 @@ pub const LLM_TOKENS_TOTAL: &str = "voice_llm_tokens_total";
 /// Counter: estimated spend in paise by `service` and `model`.
 pub const COST_PAISE_TOTAL: &str = "voice_cost_paise_total";
 
+/// Counter: panics caught in the process (each one is also logged).
+pub const PANICS_TOTAL: &str = "voice_panics_total";
+
 /// Registers help texts and units with the installed recorder.
 pub fn describe_all() {
+    describe_counter!(PANICS_TOTAL, "Panics caught in the process");
     describe_counter!(
         HTTP_REQUESTS_TOTAL,
         "HTTP requests by method, route and status"

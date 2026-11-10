@@ -1,7 +1,10 @@
 //! Router assembly.
 
+use std::time::Duration;
+
 use axum::{
     extract::{DefaultBodyLimit, Request},
+    http::StatusCode,
     middleware::{from_fn, from_fn_with_state},
     routing::{delete, get, post},
     Json, Router,
@@ -11,8 +14,14 @@ use serde_json::{json, Value};
 use tower::ServiceBuilder;
 use tower_http::{
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
+    timeout::TimeoutLayer,
     trace::TraceLayer,
 };
+
+/// Longest a `/v1` request may take. The slowest legitimate ones (an AI
+/// prompt edit, a manual call review) finish in well under this; the
+/// dashboard proxy gives up at 60 s.
+const API_TIMEOUT: Duration = Duration::from_secs(45);
 
 use crate::{
     error::ApiError,
@@ -78,7 +87,14 @@ pub fn build_router(state: AppState) -> Router {
     if state.config.is_local() {
         api = api.route("/v1/dev/sim-calls", post(calls::create_sim_call));
     }
-    let api = api.route_layer(from_fn_with_state(state.clone(), require_api_key));
+    // Timeout first (innermost), so a request that waits on a stuck
+    // provider or database is cut off after auth has passed.
+    let api = api
+        .route_layer(TimeoutLayer::with_status_code(
+            StatusCode::GATEWAY_TIMEOUT,
+            API_TIMEOUT,
+        ))
+        .route_layer(from_fn_with_state(state.clone(), require_api_key));
 
     let plivo = Router::new()
         .route("/plivo/answer/{id}", post(plivo::answer))

@@ -26,6 +26,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     observability::init_tracing(config.log_format);
     let metrics = observability::install_metrics().context("installing metrics recorder")?;
+    observability::install_panic_hook();
     observability::spawn_metrics_upkeep(metrics.clone());
 
     let assets = Assets::load(&config.paths.prompts_dir, &config.paths.config_dir)
