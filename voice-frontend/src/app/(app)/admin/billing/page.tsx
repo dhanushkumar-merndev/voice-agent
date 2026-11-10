@@ -26,7 +26,7 @@ const RATE_FIELDS: { key: keyof Rates; label: string; hint: string; step: string
   { key: "ai_per_min", label: "AI agent", hint: "₹ per minute", step: "0.01" },
   { key: "staff_per_min", label: "Staff calls", hint: "₹ per minute", step: "0.01" },
   { key: "ivr_per_min", label: "IVR and queue", hint: "₹ per minute", step: "0.01" },
-  { key: "pulse_secs", label: "Billing step", hint: "seconds (60 = per minute)", step: "1" },
+  { key: "pulse_secs", label: "Billing step", hint: "seconds, at least 1 (60 = per minute, 1 = per second)", step: "1" },
   { key: "number_rental_per_month", label: "Phone number", hint: "₹ per month", step: "1" },
   { key: "gst_percent", label: "GST", hint: "percent", step: "0.01" },
 ];
