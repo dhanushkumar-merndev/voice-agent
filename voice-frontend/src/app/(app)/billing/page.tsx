@@ -77,7 +77,15 @@ export default function BillingPage() {
             <StatTile
               label="Can still spend"
               value={availableLabel(b)}
-              sub={b.blocked ? "New calls are paused until money is added" : b.low ? `Below your warning level of ${rupees(b.low_balance)}` : "Before calls are paused"}
+              sub={
+                b.blocked
+                  ? "New calls are paused until money is added"
+                  : b.held > 0
+                    ? `${rupees(b.held)} of it is set aside for calls in progress`
+                    : b.low
+                      ? `Below your warning level of ${rupees(b.low_balance)}`
+                      : "Before calls are paused"
+              }
             />
             <StatTile
               label="Charged this month"

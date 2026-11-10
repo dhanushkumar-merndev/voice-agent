@@ -410,14 +410,20 @@ pub async fn account(db: &PgPool, tenant: TenantId) -> Result<Account, AppError>
     Ok(Account::from_row(row, &default))
 }
 
-/// Refuses a call the organisation cannot pay for. Returns the longest the
-/// call may last, in seconds, when the balance or credit limit caps it.
+/// Refuses a call the organisation cannot pay for, and sets aside what it
+/// may cost (`want_secs` of `kind`, or as much as is left) so calls running
+/// at the same time cannot each count on the same money. The hold lasts
+/// until the call's slot is removed; asking again for the same call
+/// replaces it. Returns the longest the call may last, in seconds, when the
+/// balance or credit limit caps it.
 pub async fn can_start_call(
-    db: &PgPool,
+    state: &AppState,
     tenant: TenantId,
     kind: Kind,
+    call: CallId,
+    want_secs: u32,
 ) -> Result<Option<u32>, AppError> {
-    let acct = account(db, tenant).await?;
+    let acct = account(&state.db, tenant).await?;
     if acct.status != "active" {
         return Err(AppError::new(
             ErrorCode::Forbidden,
@@ -425,31 +431,60 @@ pub async fn can_start_call(
         ));
     }
     let Some(available) = acct.available_paise() else {
+        state.calls.release_hold(call);
         return Ok(None);
     };
-    if acct.blocked(kind) {
-        let message = if acct.prepaid() {
-            format!(
-                "the balance is {}; a call needs at least {}. Top up to place calls",
-                rupees(acct.balance_paise),
-                rupees(acct.start_cost_paise(kind))
-            )
-        } else {
-            format!(
-                "the credit limit of {} is used up ({} owed). Settle the bill to place calls",
-                rupees(acct.credit_limit_paise.unwrap_or(0)),
-                rupees(-acct.balance_paise)
-            )
-        };
-        return Err(AppError::new(ErrorCode::InsufficientBalance, message));
-    }
     let pulse = i64::from(acct.rates.pulse_secs.max(1));
     let per_pulse = price(&acct.rates, &[(kind, pulse)]).total_paise;
-    if per_pulse <= 0 {
-        return Ok(None);
+    let start_cost = acct.start_cost_paise(kind).max(1);
+    let mut cap = None;
+    state.calls.reserve(tenant, call, |held| {
+        let left = available - held;
+        if left < start_cost {
+            return Err(AppError::new(
+                ErrorCode::InsufficientBalance,
+                refusal(&acct, kind, held),
+            ));
+        }
+        if per_pulse <= 0 {
+            return Ok(0);
+        }
+        let affordable = (left / per_pulse) * pulse;
+        cap = Some(u32::try_from(affordable).unwrap_or(u32::MAX));
+        let planned = affordable.min(i64::from(want_secs.max(1)));
+        Ok(price(&acct.rates, &[(kind, planned)]).total_paise.min(left))
+    })?;
+    Ok(cap)
+}
+
+/// Why a call cannot start for money.
+fn refusal(acct: &Account, kind: Kind, held: i64) -> String {
+    let in_use = if held > 0 {
+        format!(
+            " ({} of it is set aside for calls in progress)",
+            rupees(held)
+        )
+    } else {
+        String::new()
+    };
+    if acct.prepaid() {
+        format!(
+            "the balance is {}{in_use}; a call needs at least {}. Top up to place calls",
+            rupees(acct.balance_paise),
+            rupees(acct.start_cost_paise(kind))
+        )
+    } else {
+        format!(
+            "the credit limit of {} is used up ({} owed{}). Settle the bill to place calls",
+            rupees(acct.credit_limit_paise.unwrap_or(0)),
+            rupees(-acct.balance_paise),
+            if held > 0 {
+                format!(", {} set aside for calls in progress", rupees(held))
+            } else {
+                String::new()
+            }
+        )
     }
-    let secs = (available / per_pulse) * pulse;
-    Ok(Some(u32::try_from(secs).unwrap_or(u32::MAX)))
 }
 
 /// What a finished call was handled by, and for how long. Until IVR and

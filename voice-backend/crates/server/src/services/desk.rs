@@ -182,32 +182,41 @@ impl Desk {
 
     /// Uses up a ticket.
     pub fn redeem(&self, ticket: &str) -> Option<(Uuid, TenantId, String)> {
-        let found = self.tickets.get(ticket);
-        self.tickets.invalidate(ticket);
-        found
+        // One step, so two sockets racing on a ticket cannot both win.
+        self.tickets.remove(ticket)
     }
 
     /// The person's state, created on first use with today's call count.
     pub fn staff(&self, user: Uuid, tenant: TenantId, name: &str, calls_today: u32) -> Arc<Staff> {
-        self.staff
-            .entry(user)
-            .or_insert_with(|| {
-                Arc::new(Staff {
-                    user,
-                    tenant,
-                    name: name.to_owned(),
-                    inner: Mutex::new(Inner {
-                        screens: Vec::new(),
-                        online: false,
-                        busy: None,
-                        calls_today,
-                        day: today(),
-                        last_end: None,
-                        offers: HashMap::new(),
-                    }),
-                })
+        let fresh = || {
+            Arc::new(Staff {
+                user,
+                tenant,
+                name: name.to_owned(),
+                inner: Mutex::new(Inner {
+                    screens: Vec::new(),
+                    online: false,
+                    busy: None,
+                    calls_today,
+                    day: today(),
+                    last_end: None,
+                    offers: HashMap::new(),
+                }),
             })
-            .clone()
+        };
+        let mut entry = self.staff.entry(user).or_insert_with(fresh);
+        // The platform owner may work in another organisation, and a name
+        // may change: start again when nothing is attached to the old state.
+        if entry.tenant != tenant || entry.name != name {
+            let idle = {
+                let inner = entry.lock();
+                inner.screens.is_empty() && inner.busy.is_none()
+            };
+            if idle {
+                *entry = fresh();
+            }
+        }
+        entry.clone()
     }
 
     /// Looks up a person.
@@ -336,17 +345,60 @@ impl Desk {
         }
     }
 
-    /// Marks the person busy (or free with `None`) and tells their screens.
-    pub fn set_busy(&self, user: Uuid, busy: Option<Busy>, call_state: Option<Value>) {
-        let Some(staff) = self.get(user) else { return };
+    /// Marks the person busy with a call and tells their screens. `false`
+    /// (and nothing changes) if another call already has them, so two
+    /// calls can never hold, ring or free the same person.
+    pub fn set_busy(&self, user: Uuid, busy: Busy, call_state: Option<Value>) -> bool {
+        let Some(staff) = self.get(user) else {
+            return false;
+        };
         let mut inner = staff.lock();
-        inner.busy = busy;
+        if inner.busy.is_some_and(|b| b.call() != busy.call()) {
+            return false;
+        }
+        inner.busy = Some(busy);
         if let Some(mut msg) = call_state {
             msg["type"] = json!("call_state");
             Staff::send_all(&inner, &msg);
         }
         let state = staff.state_json(&inner);
         Staff::send_all(&inner, &state);
+        true
+    }
+
+    /// Frees the person if `call` is what holds them (their phone was not
+    /// answered, the dial failed) and tells their screens.
+    pub fn release(&self, user: Uuid, call: CallId, call_state: Option<Value>) {
+        let Some(staff) = self.get(user) else { return };
+        let mut inner = staff.lock();
+        if inner.busy.is_some_and(|b| b.call() != call) {
+            return;
+        }
+        inner.busy = None;
+        if let Some(mut msg) = call_state {
+            msg["type"] = json!("call_state");
+            Staff::send_all(&inner, &msg);
+        }
+        let state = staff.state_json(&inner);
+        Staff::send_all(&inner, &state);
+    }
+
+    /// Frees anyone still marked busy with a call that no longer exists
+    /// (its session ended without saying so, e.g. after a panic), so they
+    /// keep getting calls. Returns how many were freed.
+    pub fn release_stale(&self, live: impl Fn(CallId) -> bool) -> usize {
+        let mut freed = 0;
+        for s in &self.staff {
+            let mut inner = s.lock();
+            if inner.busy.is_some_and(|b| !live(b.call())) {
+                inner.busy = None;
+                inner.offers.clear();
+                freed += 1;
+                let state = s.state_json(&inner);
+                Staff::send_all(&inner, &state);
+            }
+        }
+        freed
     }
 
     /// A call the person talked on ended.
@@ -447,5 +499,52 @@ mod tests {
             desk.available(&[a.user]).is_empty(),
             "offline without screens"
         );
+    }
+
+    #[test]
+    fn one_call_holds_a_person_at_a_time() {
+        let desk = Desk::default();
+        let tenant = TenantId(Uuid::now_v7());
+        let a = desk.staff(Uuid::now_v7(), tenant, "A", 0);
+        let (first, second) = (CallId::new(), CallId::new());
+        assert!(desk.set_busy(a.user, Busy::Ringing(first), None));
+        assert!(
+            !desk.set_busy(a.user, Busy::Ringing(second), None),
+            "a second call cannot take them"
+        );
+        // The second call giving up must not free them for the first.
+        desk.release(a.user, second, None);
+        assert!(!desk.is_free(a.user));
+        assert!(
+            desk.set_busy(a.user, Busy::OnCall(first), None),
+            "the same call moves on"
+        );
+        desk.release(a.user, first, None);
+        assert!(desk.is_free(a.user));
+        assert!(!desk.set_busy(Uuid::now_v7(), Busy::Ringing(first), None));
+    }
+
+    #[test]
+    fn stale_busy_is_released_and_tickets_work_once() {
+        let desk = Desk::default();
+        let tenant = TenantId(Uuid::now_v7());
+        let a = desk.staff(Uuid::now_v7(), tenant, "A", 0);
+        let (live, dead) = (CallId::new(), CallId::new());
+        let b = desk.staff(Uuid::now_v7(), tenant, "B", 0);
+        assert!(desk.set_busy(a.user, Busy::OnCall(live), None));
+        assert!(desk.set_busy(b.user, Busy::OnCall(dead), None));
+        assert_eq!(desk.release_stale(|c| c == live), 1);
+        assert!(!desk.is_free(a.user));
+        assert!(desk.is_free(b.user));
+
+        let t = desk.ticket(a.user, tenant, "A");
+        assert!(desk.redeem(&t).is_some());
+        assert!(desk.redeem(&t).is_none(), "a ticket opens one socket");
+
+        // The platform owner working in another organisation starts afresh.
+        let other = TenantId(Uuid::now_v7());
+        let moved = desk.staff(b.user, other, "B", 0);
+        assert_eq!(moved.tenant, other);
+        assert!(desk.snapshot(tenant).iter().all(|s| s["name"] != "B"));
     }
 }

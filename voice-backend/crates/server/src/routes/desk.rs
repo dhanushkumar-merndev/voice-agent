@@ -14,7 +14,7 @@ use axum::{
     Json,
 };
 use common::{
-    ids::{CallId, TenantId, DEFAULT_TENANT},
+    ids::{CallId, TenantId},
     AppError, ErrorCode,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -28,11 +28,11 @@ use crate::{
         auth::{self, Principal},
         billing::{self, Kind},
         bridge::{self, ClickCall},
-        desk::{Reply, Staff},
+        desk::{Busy, Reply, Staff},
         ivr::{self, Action},
         queue,
         registry::{CallPlan, CallSlot, LegPlan},
-        util::{check_call_hours, is_e164},
+        util::{check_call_hours, check_destination, is_e164},
     },
     state::AppState,
 };
@@ -178,39 +178,6 @@ struct DialBody {
     from: Option<String>,
 }
 
-/// The organisation's caller ID: `wanted` if it is theirs, else their first
-/// number (the platform's own organisation may use `PLIVO_FROM_NUMBER`).
-pub async fn business_number(
-    state: &AppState,
-    tenant: TenantId,
-    wanted: Option<&str>,
-) -> Result<String, AppError> {
-    let numbers: Vec<(String,)> =
-        sqlx::query_as("SELECT number FROM phone_numbers WHERE tenant_id = $1 ORDER BY created_at")
-            .bind(tenant.0)
-            .fetch_all(&state.db)
-            .await?;
-    if let Some(w) = wanted {
-        if numbers.iter().any(|(n,)| n == w) {
-            return Ok(w.to_owned());
-        }
-        return Err(AppError::bad_request(
-            "`from` is not one of this organisation's numbers",
-        ));
-    }
-    if let Some((n,)) = numbers.into_iter().next() {
-        return Ok(n);
-    }
-    if tenant == DEFAULT_TENANT {
-        if let Some(n) = &state.config.plivo.from_number {
-            return Ok(n.clone());
-        }
-    }
-    Err(AppError::bad_request(
-        "this organisation has no phone number yet; ask the platform admin for one",
-    ))
-}
-
 /// `POST /v1/desk/calls` `{to, name?, from?}`: rings the signed-in staff
 /// member's mobile, then the customer, and connects them.
 pub async fn click_to_call(
@@ -218,6 +185,11 @@ pub async fn click_to_call(
     p: Principal,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    if state.call_limiter.check_key(&p.tenant).is_err() {
+        return Err(
+            AppError::new(ErrorCode::RateLimited, "too many call requests; slow down").into(),
+        );
+    }
     let req: DialBody = parse(&body)?;
     let to: String = req.to.chars().filter(|c| !c.is_whitespace()).collect();
     if !is_e164(&to) {
@@ -225,6 +197,7 @@ pub async fn click_to_call(
             AppError::bad_request("`to` must be an E.164 number like +919876543210").into(),
         );
     }
+    check_destination(&state.config.limits, &to, "`to`")?;
     if req.name.chars().count() > 100 {
         return Err(AppError::bad_request("`name` must be at most 100 characters").into());
     }
@@ -232,29 +205,38 @@ pub async fn click_to_call(
         return Err(AppError::new(ErrorCode::Unavailable, "server is shutting down").into());
     }
     require_staff_calling(&state, p.tenant).await?;
-    let (user, _, phone) = me(&state, &p).await?;
+    let (user, name, phone) = me(&state, &p).await?;
     let Some(phone) = phone else {
         return Err(AppError::bad_request(
             "add your mobile number to your profile first; that is the phone we ring",
         )
         .into());
     };
-    if !state.desk.is_free(user) {
-        return Err(AppError::new(ErrorCode::Conflict, "you are already on a call").into());
-    }
     let org = auth::org_info(&state, p.tenant).await?;
     crate::services::calls::check_concurrency(&state, p.tenant, org.max_concurrent_calls)?;
-    let cap = billing::can_start_call(&state.db, p.tenant, Kind::Staff).await?;
     check_call_hours(&state.config.call_hours)?;
     if state.plivo.is_none() {
         return Err(
             AppError::new(ErrorCode::ProviderNotConfigured, "Plivo is not configured").into(),
         );
     }
-    let from = business_number(&state, p.tenant, req.from.as_deref()).await?;
-    let max = cap.map_or(3600, |c| c.clamp(10, 3600));
+    let from = crate::services::calls::caller_id(&state, p.tenant, req.from.as_deref()).await?;
     let id = CallId::new();
-    sqlx::query(
+    // What the call may cost is held until it ends; the guard frees it on
+    // every early return below.
+    let cap = billing::can_start_call(&state, p.tenant, Kind::Staff, id, 3600).await?;
+    let hold = state.calls.hold_guard(id);
+    let max = cap.map_or(3600, |c| c.clamp(10, 3600));
+    // Take the person for this call in one step: a second press, or the
+    // app and the dashboard together, must not ring them twice.
+    if state.desk.get(user).is_none() {
+        let today = queue::calls_today(&state, user).await;
+        state.desk.staff(user, p.tenant, &name, today);
+    }
+    if !state.desk.set_busy(user, Busy::Ringing(id), None) {
+        return Err(AppError::new(ErrorCode::Conflict, "you are already on a call").into());
+    }
+    let stored = sqlx::query(
         "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, language, max_duration_secs, status, \
            direction, business_number, handled_by, user_id, created_by) \
          VALUES ($1, $2, $3, $4, '', 'auto', $5, 'queued', 'outbound', $6, 'staff', $7, $7)",
@@ -267,11 +249,15 @@ pub async fn click_to_call(
     .bind(&from)
     .bind(user)
     .execute(&state.db)
-    .await
-    .map_err(AppError::from)?;
+    .await;
+    if let Err(e) = stored {
+        state.desk.release(user, id, None);
+        return Err(AppError::from(e).into());
+    }
     let (plan, customer) = LegPlan::new(id, false);
     let slot = Arc::new(CallSlot::new(id, p.tenant, CallPlan::Leg(plan), max, false));
     state.calls.insert(slot.clone());
+    hold.keep();
     tokio::spawn(bridge::click_session(
         state.clone(),
         ClickCall {

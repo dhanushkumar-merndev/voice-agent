@@ -25,6 +25,9 @@ use super::{
 };
 use crate::state::AppState;
 
+/// Longest a caller and a staff member stay connected.
+const MAX_TALK_SECS: u32 = 3600;
+
 /// A team as the queue needs it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Team {
@@ -172,13 +175,18 @@ pub async fn run(
     let allowed = super::auth::org_info(state, tenant)
         .await
         .is_ok_and(|o| o.has("staff_calling"));
-    if !allowed
-        || billing::can_start_call(&state.db, tenant, Kind::Staff)
-            .await
-            .is_err()
-    {
+    // What the organisation can still pay for, as seconds with staff.
+    if !allowed {
         return Outcome::Fallback(fallback);
     }
+    // From here the call is held at the staff rate (it replaces the hold
+    // taken when the call came in).
+    let ceiling = slot.max_duration_secs.clamp(60, MAX_TALK_SECS);
+    let Ok(cap) = billing::can_start_call(state, tenant, Kind::Staff, slot.id, ceiling).await
+    else {
+        return Outcome::Fallback(fallback);
+    };
+    let talk_limit = Duration::from_secs(u64::from(cap.map_or(ceiling, |c| c.clamp(60, ceiling))));
     let _ = sqlx::query("UPDATE calls SET team_id = $2, queued_at = now() WHERE id = $1")
         .bind(slot.id.0)
         .bind(team.id)
@@ -285,7 +293,7 @@ pub async fn run(
             .and_then(|m| m.phone.clone())
             .unwrap_or_default();
         match connect(
-            state, slot, &team, user, &name, &phone, info, &mut hold, media,
+            state, slot, &team, user, &name, &phone, info, talk_limit, &mut hold, media,
         )
         .await
         {
@@ -424,23 +432,34 @@ async fn connect(
     name: &str,
     phone: &str,
     info: &CallInfo,
+    talk_limit: Duration,
     hold: &mut Hold,
     media: &mut Media,
 ) -> Connect {
     let call = slot.id;
     let tenant = slot.tenant;
-    state.desk.set_busy(
+    // Direct ring reaches people with no screen open: give them a desk
+    // entry so they show as busy and are not rung for a second call.
+    if state.desk.get(user).is_none() {
+        let today = calls_today(state, user).await;
+        state.desk.staff(user, tenant, name, today);
+    }
+    // Another call may have taken them a moment ago (two callers, one
+    // team): this call moves on without touching their state.
+    if !state.desk.set_busy(
         user,
-        Some(Busy::Ringing(call)),
+        Busy::Ringing(call),
         Some(json!({ "call_id": call, "state": "ringing_you", "caller": info.caller })),
-    );
+    ) {
+        return Connect::Missed;
+    }
     slot.set_stage(Stage::now("ringing_staff").with_user(user, name));
     let missed = |why: &'static str| {
         let state = state.clone();
         async move {
-            state.desk.set_busy(
+            state.desk.release(
                 user,
-                None,
+                call,
                 Some(json!({ "call_id": call, "state": "missed", "reason": why })),
             );
         }
@@ -493,7 +512,7 @@ async fn connect(
     let connected = chrono::Utc::now();
     state.desk.set_busy(
         user,
-        Some(Busy::OnCall(call)),
+        Busy::OnCall(call),
         Some(json!({ "call_id": call, "state": "connected", "caller": info.caller })),
     );
     let _ = sqlx::query(
@@ -526,12 +545,16 @@ async fn connect(
     hold.stop(media).await;
     slot.set_stage(Stage::now("talking").with_user(user, name));
     let mut tracks = (Track::default(), Track::default());
-    let ended = bridge::relay(media, &mut staff, &mut tracks).await;
+    let ended = bridge::relay(media, &mut staff, &mut tracks, talk_limit).await;
     match ended {
         Ended::Customer => bridge::hangup_any(state, leg_id, true).await,
         Ended::Staff => {
             super::calls::hangup_line(state, slot).await;
             state.calls.remove(leg_id);
+        }
+        Ended::TimeUp => {
+            super::calls::hangup_line(state, slot).await;
+            bridge::hangup_any(state, leg_id, true).await;
         }
     }
     drop(guard);

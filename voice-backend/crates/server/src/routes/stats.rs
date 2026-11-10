@@ -355,12 +355,14 @@ pub async fn stats(
 
 /// `GET /v1/options`: personas, languages and voices, models and limits a
 /// new call can use, plus whether calling is allowed right now.
-pub async fn options(State(state): State<AppState>) -> Json<Value> {
+pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value> {
     let a = &state.assets;
     let cfg = &state.config;
+    // Built-in personas are the platform organisation's own scripts.
     let mut personas: Vec<Value> = a
         .personas
         .iter()
+        .filter(|_| p.tenant == common::ids::DEFAULT_TENANT)
         .map(|(name, text)| {
             let first = text
                 .lines()
@@ -409,6 +411,8 @@ pub async fn options(State(state): State<AppState>) -> Json<Value> {
             "open_now": !hours.enforced || (hour >= hours.start_hour && hour < hours.end_hour),
         },
         "embedding_model_ready": state.kb.available(),
+        // Appointment booking uses the platform organisation's own calendar.
+        "booking_available": state.booking.is_some() && p.tenant == common::ids::DEFAULT_TENANT,
     }))
 }
 

@@ -29,6 +29,37 @@ pub fn check_call_hours(cfg: &CallHoursConfig) -> Result<(), AppError> {
     }
 }
 
+/// Refuses when the organisation is making too many requests that cost
+/// the platform money without being charged (previews, AI edits, reviews).
+pub fn check_spend_rate(
+    state: &crate::state::AppState,
+    tenant: common::ids::TenantId,
+) -> Result<(), AppError> {
+    if state.spend_limiter.check_key(&tenant).is_err() {
+        return Err(AppError::new(
+            ErrorCode::RateLimited,
+            "too many requests; wait a minute and try again",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a number outside the countries the platform dials
+/// (`CALL_ALLOWED_PREFIXES`). `what` names the field in the message.
+pub fn check_destination(
+    limits: &common::config::LimitsConfig,
+    number: &str,
+    what: &str,
+) -> Result<(), AppError> {
+    if limits.may_dial(number) {
+        return Ok(());
+    }
+    Err(AppError::bad_request(format!(
+        "{what} must start with {}; calls to other countries are not enabled",
+        limits.allowed_prefixes.join(" or ")
+    )))
+}
+
 /// Per-call token required on the media WebSocket URL: the first 16
 /// bytes of HMAC-SHA256(secret, call_id), hex. Derived, never stored.
 pub fn stream_token(secret: &str, call: CallId) -> String {

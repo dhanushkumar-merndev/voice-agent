@@ -16,7 +16,7 @@ use crate::{
     error::ApiResult,
     services::{
         auth::{self, Principal, Role},
-        util::is_e164,
+        util::{check_destination, is_e164},
     },
     state::AppState,
 };
@@ -152,6 +152,9 @@ async fn create_in_org(state: &AppState, tenant: Uuid, req: CreateUser) -> Resul
     let display_name = clean_name(&req.display_name)?;
     let role = org_role(&req.role)?;
     let phone = clean_phone(req.phone)?;
+    if let Some(p) = &phone {
+        check_destination(&state.config.limits, p, "`phone`")?;
+    }
     auth::check_password(&req.password)?;
     let hash = auth::hash_password_async(req.password).await?;
     let row: UserRow = sqlx::query_as(&format!(
@@ -237,6 +240,9 @@ pub async fn update_user(
         Some(v) => Some(clean_phone(v)?),
         None => None,
     };
+    if let Some(Some(p)) = &phone {
+        check_destination(&state.config.limits, p, "`phone`")?;
+    }
     let hash = match req.password {
         Some(pw) => {
             auth::check_password(&pw)?;
@@ -287,16 +293,25 @@ pub async fn delete_user(
     if p.user_id() == Some(id) {
         return Err(AppError::bad_request("you cannot delete yourself").into());
     }
+    // Only someone in this organisation: checked before their sessions are
+    // touched, so an admin elsewhere cannot sign a stranger out.
+    let member: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM users WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(p.tenant.0)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(AppError::from)?;
+    if member.is_none() {
+        return Err(AppError::not_found("user not found").into());
+    }
     auth::end_sessions(&state, id, None).await?;
-    let done = sqlx::query("DELETE FROM users WHERE id = $1 AND tenant_id = $2")
+    sqlx::query("DELETE FROM users WHERE id = $1 AND tenant_id = $2")
         .bind(id)
         .bind(p.tenant.0)
         .execute(&state.db)
         .await
         .map_err(AppError::from)?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::not_found("user not found").into());
-    }
     Ok(StatusCode::NO_CONTENT)
 }
 

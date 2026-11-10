@@ -182,6 +182,11 @@ pub async fn validate(
             "`max_duration_secs` must be between 10 and 3600",
         ));
     }
+    if input.booking && tenant != common::ids::DEFAULT_TENANT {
+        return Err(AppError::bad_request(
+            "appointment booking is not available to this organisation",
+        ));
+    }
     if input.booking && state.booking.is_none() {
         return Err(AppError::bad_request(
             "`booking` needs a valid config/booking.toml",

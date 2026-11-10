@@ -382,6 +382,20 @@ pub struct LimitsConfig {
     pub calls_per_minute: u32,
     /// `SHUTDOWN_GRACE_SECS`: how long active calls may run after SIGTERM.
     pub shutdown_grace_secs: u64,
+    /// `CALL_ALLOWED_PREFIXES`: number prefixes the platform dials
+    /// (customers and staff mobiles), e.g. `+91`. `*` allows every country.
+    /// Organisations pay a flat rate per minute, so a destination outside
+    /// this list would cost the platform more than it charges.
+    pub allowed_prefixes: Vec<String>,
+}
+
+impl LimitsConfig {
+    /// Whether `number` (E.164) may be dialled.
+    pub fn may_dial(&self, number: &str) -> bool {
+        self.allowed_prefixes
+            .iter()
+            .any(|p| p == "*" || number.starts_with(p.as_str()))
+    }
 }
 
 /// Locations of on-disk assets.
@@ -547,6 +561,12 @@ impl Config {
             limits: LimitsConfig {
                 calls_per_minute: env.parse_or("CALLS_RATE_LIMIT_PER_MIN", 30),
                 shutdown_grace_secs: env.parse_or("SHUTDOWN_GRACE_SECS", 120),
+                allowed_prefixes: env
+                    .string_or("CALL_ALLOWED_PREFIXES", "+91")
+                    .split(',')
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect(),
             },
             paths: PathsConfig {
                 prompts_dir: PathBuf::from(env.string_or("PROMPTS_DIR", "prompts")),
@@ -642,6 +662,20 @@ impl Config {
         }
         if self.limits.calls_per_minute == 0 {
             problems.push("CALLS_RATE_LIMIT_PER_MIN must be > 0".to_owned());
+        }
+        let prefix_ok = |p: &String| {
+            p == "*"
+                || (p.len() >= 2
+                    && p.starts_with('+')
+                    && p[1..].chars().all(|c| c.is_ascii_digit()))
+        };
+        if self.limits.allowed_prefixes.is_empty()
+            || !self.limits.allowed_prefixes.iter().all(prefix_ok)
+        {
+            problems.push(
+                "CALL_ALLOWED_PREFIXES must list prefixes like +91 (comma separated), or *"
+                    .to_owned(),
+            );
         }
         if self.app_env == AppEnv::Production {
             if self.api_key.expose() == "change-me" || self.api_key.expose().len() < 16 {

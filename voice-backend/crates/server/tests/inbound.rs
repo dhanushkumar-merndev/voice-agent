@@ -286,6 +286,26 @@ async fn inbound_calls_route_through_the_ivr() {
     .await;
     assert_eq!(s, 200);
     assert!(xml.contains("<Stream"), "{xml}");
+    // Plivo asking again for the same call gets the same call, not a
+    // second one and not a busy tone.
+    let (s, again) = webhook(
+        &app,
+        "/plivo/inbound",
+        &[
+            ("To", "918012345678"),
+            ("From", "919876543210"),
+            ("CallUUID", "u-1"),
+        ],
+        true,
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(stream_path(&again), stream_path(&xml), "{again}");
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM calls WHERE plivo_call_uuid = 'u-1'")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
     let mut ws = open_stream(port, &xml, "u-1").await;
     first_audio(&mut ws).await;
     press(&mut ws, "2").await;

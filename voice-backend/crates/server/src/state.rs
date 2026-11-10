@@ -67,6 +67,10 @@ pub struct AppState {
     pub pipeline: Arc<PipelineSettings>,
     /// Rate limit for placing calls, per organisation.
     pub call_limiter: Arc<OrgLimiter>,
+    /// Rate limit, per organisation, for requests that cost the platform
+    /// provider money but are not charged to the organisation: spoken
+    /// previews, AI prompt edits and manual call reviews.
+    pub spend_limiter: Arc<OrgLimiter>,
     /// Sign-in, API keys and organisation lookups.
     pub auth: SharedAuth,
     /// Appointment slots (`config/booking.toml`); `None` if it is invalid.

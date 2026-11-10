@@ -407,13 +407,15 @@ export function AgentForm({ agent }: { agent?: Agent }) {
               onChange={(e) => set("max_duration_secs", e.target.value)}
             />
           </div>
-          <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-            <div>
-              <Label htmlFor="booking">Appointment booking</Label>
-              <p className="text-xs text-muted-foreground">Checks free slots and books them during the call.</p>
+          {o?.booking_available && (
+            <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+              <div>
+                <Label htmlFor="booking">Appointment booking</Label>
+                <p className="text-xs text-muted-foreground">Checks free slots and books them during the call.</p>
+              </div>
+              <Switch id="booking" checked={d.booking} onCheckedChange={(v) => set("booking", v)} />
             </div>
-            <Switch id="booking" checked={d.booking} onCheckedChange={(v) => set("booking", v)} />
-          </div>
+          )}
         </CardContent>
       </Card>
 

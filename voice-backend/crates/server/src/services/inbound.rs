@@ -83,12 +83,47 @@ pub async fn run(state: &AppState, slot: &Arc<CallSlot>, plan: InboundPlan, mut 
     // A team's fallback runs here too (once: a fallback to a team is
     // treated as nobody available).
     let mut queued = false;
+    // A team's fallback may also be a menu: it plays once.
+    let mut fallback_menu = true;
     loop {
         match action {
             Action::Agent { id, greeting } => {
                 slot.set_stage(Stage::now("ai"));
                 let secs = began.elapsed().as_secs() as i32;
+                // Everything before the agent (menus, waiting for staff) is
+                // charged as menu-and-queue time, not as AI time.
+                let r = sqlx::query("UPDATE calls SET ivr_secs = $2 WHERE id = $1")
+                    .bind(slot.id.0)
+                    .bind(secs)
+                    .execute(&state.db)
+                    .await;
+                if let Err(e) = r {
+                    tracing::warn!(call = %slot.id, error = %e, "could not save the wait before the agent");
+                }
                 to_agent(state, slot, &plan.caller, id, greeting, secs, media).await;
+            }
+            Action::Menu { id } if queued && fallback_menu => {
+                fallback_menu = false;
+                slot.set_stage(Stage::now("menu"));
+                let decision = ivr::run_menus(
+                    state,
+                    slot.tenant,
+                    id,
+                    &mut media,
+                    &mut path,
+                    &mut tts,
+                    &mut language,
+                )
+                .await;
+                save_menu_part(state, slot.id, &path, began.elapsed().as_secs() as i32, tts).await;
+                tts = 0.0;
+                match decision {
+                    Decision::Gone => finish(state, slot, "caller_hangup").await,
+                    Decision::Route(next) => {
+                        action = next;
+                        continue;
+                    }
+                }
             }
             Action::Team { id } if !queued => {
                 queued = true;
@@ -287,15 +322,18 @@ async fn prepare_agent(
             "AI calling is not enabled for this organisation",
         ));
     }
-    let cap = billing::can_start_call(&state.db, slot.tenant, Kind::Ai).await?;
-    // Menu time is already used from what the organisation can spend.
-    let cap = cap.map(|c| c.saturating_sub(menu_secs.max(0) as u32).max(30));
     let mut req = CreateCall {
         to: caller.to_owned(),
         agent_id: Some(AgentId(agent)),
         greeting,
         ..Default::default()
     };
+    // From here the call is held at the AI rate (it replaces the hold
+    // taken when the call came in).
+    let want = calls::planned_secs(state, slot.tenant, &req).await;
+    let cap = billing::can_start_call(state, slot.tenant, Kind::Ai, slot.id, want).await?;
+    // Menu time is already used from what the organisation can spend.
+    let cap = cap.map(|c| c.saturating_sub(menu_secs.max(0) as u32).max(30));
     let ai = calls::prepare_ai(
         state,
         slot.tenant,

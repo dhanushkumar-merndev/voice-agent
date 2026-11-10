@@ -319,6 +319,7 @@ pub async fn edit_prompt(
     p: Principal,
     body: Bytes,
 ) -> ApiResult<Json<EditResult>> {
+    crate::services::util::check_spend_rate(&state, p.tenant)?;
     let req: EditRequest = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?;
     let mut result = prompt_edit::edit(&state, p.tenant, req).await?;

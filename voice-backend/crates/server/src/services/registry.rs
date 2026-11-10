@@ -237,10 +237,46 @@ impl CallSlot {
     }
 }
 
+/// Money set aside from an organisation's balance for a call in progress.
+#[derive(Debug)]
+struct Hold {
+    tenant: TenantId,
+    paise: i64,
+    since: Instant,
+}
+
+/// Frees a call's hold when dropped, unless the call got going
+/// ([`HoldGuard::keep`]). Covers every early return between the money
+/// check and the call being registered.
+#[derive(Debug)]
+pub struct HoldGuard<'a> {
+    calls: &'a CallRegistry,
+    call: CallId,
+    keep: bool,
+}
+
+impl HoldGuard<'_> {
+    /// The call is registered: its hold now lives as long as its slot.
+    pub fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for HoldGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.calls.release_hold(self.call);
+        }
+    }
+}
+
 /// All calls in flight.
 #[derive(Debug, Default)]
 pub struct CallRegistry {
     calls: DashMap<CallId, Arc<CallSlot>>,
+    /// What each live call may still cost, so calls running together do
+    /// not each count on the same balance.
+    holds: Mutex<std::collections::HashMap<CallId, Hold>>,
 }
 
 impl CallRegistry {
@@ -254,9 +290,73 @@ impl CallRegistry {
         self.calls.get(&id).map(|e| Arc::clone(e.value()))
     }
 
-    /// Removes a call.
+    /// Removes a call and frees the money held for it.
     pub fn remove(&self, id: CallId) -> Option<Arc<CallSlot>> {
+        self.release_hold(id);
         self.calls.remove(&id).map(|(_, v)| v)
+    }
+
+    fn holds(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<CallId, Hold>> {
+        self.holds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Sets money aside for `call` in one step with the decision to allow
+    /// it: `decide` is given what the organisation's other live calls hold
+    /// and returns the paise to hold for this one, or why it may not run.
+    /// A call's earlier hold is replaced (an inbound call changes kind as
+    /// it moves from the menu to an agent or staff).
+    pub fn reserve<E>(
+        &self,
+        tenant: TenantId,
+        call: CallId,
+        decide: impl FnOnce(i64) -> Result<i64, E>,
+    ) -> Result<(), E> {
+        let mut holds = self.holds();
+        let others: i64 = holds
+            .iter()
+            .filter(|(id, h)| h.tenant == tenant && **id != call)
+            .map(|(_, h)| h.paise)
+            .sum();
+        let paise = decide(others)?;
+        if paise > 0 {
+            holds.insert(
+                call,
+                Hold {
+                    tenant,
+                    paise,
+                    since: Instant::now(),
+                },
+            );
+        } else {
+            holds.remove(&call);
+        }
+        Ok(())
+    }
+
+    /// Frees the money held for a call.
+    pub fn release_hold(&self, call: CallId) {
+        self.holds().remove(&call);
+    }
+
+    /// Money held for an organisation's live calls, in paise.
+    pub fn held(&self, tenant: TenantId) -> i64 {
+        self.holds()
+            .values()
+            .filter(|h| h.tenant == tenant)
+            .map(|h| h.paise)
+            .sum()
+    }
+
+    /// Frees `call`'s hold when the returned guard is dropped without
+    /// [`HoldGuard::keep`].
+    pub fn hold_guard(&self, call: CallId) -> HoldGuard<'_> {
+        HoldGuard {
+            calls: self,
+            call,
+            keep: false,
+        }
     }
 
     /// Every call in flight of one organisation (staff legs included).
@@ -273,11 +373,12 @@ impl CallRegistry {
         self.calls.len()
     }
 
-    /// Calls in flight for one organisation.
+    /// Calls in flight for one organisation. A staff member's mobile leg
+    /// is part of its call, not a call of its own.
     pub fn count_for(&self, tenant: TenantId) -> usize {
         self.calls
             .iter()
-            .filter(|e| e.value().tenant == tenant)
+            .filter(|e| e.value().tenant == tenant && !e.value().is_staff_leg())
             .count()
     }
 
@@ -294,6 +395,88 @@ impl CallRegistry {
             slot.streaming.load(std::sync::atomic::Ordering::Relaxed)
                 || slot.created.elapsed() < max_age
         });
+        // A hold whose call never got a slot (or lost it) is not kept.
+        self.holds()
+            .retain(|id, h| self.calls.contains_key(id) || h.since.elapsed() < max_age);
         before - self.calls.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tenant() -> TenantId {
+        TenantId(uuid::Uuid::now_v7())
+    }
+
+    #[test]
+    fn holds_are_counted_replaced_and_freed() {
+        let reg = CallRegistry::default();
+        let (acme, beta) = (tenant(), tenant());
+        let (a, b) = (CallId::new(), CallId::new());
+        let ok = |paise: i64| move |_held: i64| Ok::<i64, ()>(paise);
+        reg.reserve(acme, a, ok(700)).unwrap();
+        reg.reserve(beta, CallId::new(), ok(900)).unwrap();
+        // The second call sees the first one's hold, not another organisation's.
+        reg.reserve(acme, b, |held| {
+            assert_eq!(held, 700);
+            Ok::<i64, ()>(300)
+        })
+        .unwrap();
+        assert_eq!(reg.held(acme), 1000);
+        // Asking again for a call replaces its hold and does not count it.
+        reg.reserve(acme, a, |held| {
+            assert_eq!(held, 300);
+            Ok::<i64, ()>(100)
+        })
+        .unwrap();
+        assert_eq!(reg.held(acme), 400);
+        // A refusal leaves the earlier hold alone.
+        assert!(reg.reserve(acme, a, |_| Err::<i64, ()>(())).is_err());
+        assert_eq!(reg.held(acme), 400);
+        reg.remove(b);
+        assert_eq!(reg.held(acme), 100);
+        assert_eq!(reg.held(beta), 900);
+    }
+
+    #[test]
+    fn a_guard_frees_the_hold_unless_kept() {
+        let reg = CallRegistry::default();
+        let t = tenant();
+        let (dropped, kept) = (CallId::new(), CallId::new());
+        reg.reserve(t, dropped, |_| Ok::<i64, ()>(500)).unwrap();
+        reg.reserve(t, kept, |_| Ok::<i64, ()>(200)).unwrap();
+        drop(reg.hold_guard(dropped));
+        reg.hold_guard(kept).keep();
+        assert_eq!(reg.held(t), 200);
+        // Holds with no call behind them do not outlive the sweep.
+        assert_eq!(reg.sweep(std::time::Duration::ZERO), 0);
+        assert_eq!(reg.held(t), 0);
+    }
+
+    #[test]
+    fn a_staff_leg_is_not_a_call_of_its_own() {
+        let reg = CallRegistry::default();
+        let t = tenant();
+        let call = CallId::new();
+        let (customer, _rx) = LegPlan::new(call, false);
+        reg.insert(Arc::new(CallSlot::new(
+            call,
+            t,
+            CallPlan::Leg(customer),
+            60,
+            false,
+        )));
+        let (leg, _rx) = LegPlan::new(call, true);
+        reg.insert(Arc::new(CallSlot::new(
+            CallId::new(),
+            t,
+            CallPlan::Leg(leg),
+            60,
+            false,
+        )));
+        assert_eq!(reg.count_for(t), 1);
+        assert_eq!(reg.of(t).len(), 2);
     }
 }

@@ -211,8 +211,12 @@ pub fn required_perm(method: &Method, route: &str) -> Perm {
     if route.starts_with("/v1/admin/") || route == "/v1/costs" {
         return Perm::Platform;
     }
-    // The wallet and statements are for the organisation's admins.
-    if route.starts_with("/v1/billing") {
+    // The wallet and statements are for the organisation's admins; so are
+    // the people list (usernames, mobiles) and the API keys.
+    if route.starts_with("/v1/billing")
+        || route.starts_with("/v1/users")
+        || route.starts_with("/v1/api-keys")
+    {
         return Perm::Manage;
     }
     match route {
@@ -768,6 +772,10 @@ mod tests {
         assert_eq!(required_perm(&get, "/v1/admin/orgs"), Perm::Platform);
         assert_eq!(required_perm(&get, "/v1/costs"), Perm::Platform);
         assert_eq!(required_perm(&get, "/v1/billing"), Perm::Manage);
+        // Staff and read-only keys never see colleagues' mobiles or the keys.
+        assert_eq!(required_perm(&get, "/v1/users"), Perm::Manage);
+        assert_eq!(required_perm(&get, "/v1/api-keys"), Perm::Manage);
+        assert_eq!(required_perm(&post, "/mcp"), Perm::Read);
         assert_eq!(
             required_perm(&get, "/v1/billing/statement.csv"),
             Perm::Manage

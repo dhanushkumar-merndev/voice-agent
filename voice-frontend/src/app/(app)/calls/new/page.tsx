@@ -245,13 +245,15 @@ function NewCallForm() {
                 onChange={(e) => setMaxSecs(e.target.value)}
               />
             </div>
-            <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-              <div>
-                <Label htmlFor="booking">Appointment booking</Label>
-                <p className="text-xs text-muted-foreground">Agent default: {bookingDefault ? "on" : "off"}</p>
+            {o.booking_available && (
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+                <div>
+                  <Label htmlFor="booking">Appointment booking</Label>
+                  <p className="text-xs text-muted-foreground">Agent default: {bookingDefault ? "on" : "off"}</p>
+                </div>
+                <Switch id="booking" checked={booking ?? bookingDefault} onCheckedChange={setBooking} />
               </div>
-              <Switch id="booking" checked={booking ?? bookingDefault} onCheckedChange={setBooking} />
-            </div>
+            )}
             <div className="grid gap-2 sm:col-span-2">
               <Label htmlFor="extra">Extra instructions</Label>
               <Textarea

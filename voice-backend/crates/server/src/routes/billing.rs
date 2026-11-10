@@ -96,6 +96,8 @@ pub async fn summary(State(state): State<AppState>, p: Principal) -> ApiResult<J
     let (first, next) = billing::month_bounds(None)?;
     let mut out = acct.json();
     out["currency"] = json!("INR");
+    // Set aside for calls in progress; not yet charged.
+    out["held"] = json!(billing::inr(state.calls.held(p.tenant)));
     out["this_month"] = month_usage(&state, p.tenant, first, next).await?;
     Ok(Json(out))
 }

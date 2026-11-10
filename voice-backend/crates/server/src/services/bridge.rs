@@ -132,6 +132,8 @@ pub async fn dial_staff(
             "Plivo is not configured",
         ));
     };
+    // A staff "mobile" is dialled by the platform like any other number.
+    super::util::check_destination(&state.config.limits, phone, "the staff mobile")?;
     let id = CallId::new();
     sqlx::query("INSERT INTO call_legs (id, tenant_id, call_id, user_id, number) VALUES ($1, $2, $3, $4, $5)")
         .bind(id.0)
@@ -211,6 +213,8 @@ pub struct Track {
     /// `(start ms after connect, μ-law)`.
     pub segments: Vec<(u64, Vec<u8>)>,
     current: Option<Segment>,
+    /// Bytes kept in `segments`.
+    kept: usize,
 }
 
 struct Segment {
@@ -226,9 +230,15 @@ const SEGMENT_PAUSE: Duration = Duration::from_millis(900);
 const SEGMENT_MAX_BYTES: usize = 28 * 8000;
 /// Shortest speech kept (10 frames = 0.2 s of voice).
 const SEGMENT_MIN_LOUD: u32 = 10;
+/// Most speech kept per side for the transcript (30 minutes, 14 MB), so a
+/// very long call cannot exhaust memory; later speech is not transcribed.
+const TRACK_MAX_BYTES: usize = 30 * 60 * 8000;
 
 impl Track {
     fn push(&mut self, began: Instant, frame: &[u8]) {
+        if self.kept >= TRACK_MAX_BYTES {
+            return;
+        }
         let loud = ivr::loud(frame);
         let now = Instant::now();
         match &mut self.current {
@@ -260,6 +270,7 @@ impl Track {
     pub fn flush(&mut self) {
         if let Some(seg) = self.current.take() {
             if seg.loud_frames >= SEGMENT_MIN_LOUD {
+                self.kept += seg.audio.len();
                 self.segments.push((seg.start_ms, seg.audio));
             }
         }
@@ -273,14 +284,25 @@ pub enum Ended {
     Customer,
     /// The staff member.
     Staff,
+    /// The call reached the longest it may last (the organisation's
+    /// balance or the platform's limit).
+    TimeUp,
 }
 
-/// Relays audio both ways until one side hangs up. Frames are dropped,
-/// never queued, if a side's socket falls behind.
-pub async fn relay(customer: &mut Media, staff: &mut Media, tracks: &mut (Track, Track)) -> Ended {
+/// Relays audio both ways until one side hangs up or `limit` passes.
+/// Frames are dropped, never queued, if a side's socket falls behind.
+pub async fn relay(
+    customer: &mut Media,
+    staff: &mut Media,
+    tracks: &mut (Track, Track),
+    limit: Duration,
+) -> Ended {
     let began = Instant::now();
+    let time_up = tokio::time::sleep(limit);
+    tokio::pin!(time_up);
     let ended = loop {
         tokio::select! {
+            () = &mut time_up => break Ended::TimeUp,
             m = customer.rx.recv() => match m {
                 None => break Ended::Customer,
                 Some(MediaIn::Audio(frame)) => {
@@ -477,7 +499,7 @@ pub async fn click_session(state: AppState, c: ClickCall) {
     };
     state.desk.set_busy(
         user,
-        Some(super::desk::Busy::Ringing(call)),
+        super::desk::Busy::Ringing(call),
         Some(serde_json::json!({ "call_id": call, "state": "ringing_you", "to": c.to })),
     );
     slot.set_stage(super::registry::Stage::now("ringing_staff"));
@@ -496,7 +518,7 @@ pub async fn click_session(state: AppState, c: ClickCall) {
     // Staff on the line: tell them, ring the customer, ringback meanwhile.
     state.desk.set_busy(
         user,
-        Some(super::desk::Busy::OnCall(call)),
+        super::desk::Busy::OnCall(call),
         Some(serde_json::json!({ "call_id": call, "state": "dialing_customer", "to": c.to })),
     );
     slot.set_stage(super::registry::Stage::now("dialing"));
@@ -554,17 +576,22 @@ pub async fn click_session(state: AppState, c: ClickCall) {
         .await;
     state.desk.set_busy(
         user,
-        Some(super::desk::Busy::OnCall(call)),
+        super::desk::Busy::OnCall(call),
         Some(serde_json::json!({ "call_id": call, "state": "connected", "to": c.to })),
     );
     slot.set_stage(super::registry::Stage::now("talking"));
     let mut tracks = (Track::default(), Track::default());
-    let ended = relay(&mut customer, &mut staff, &mut tracks).await;
+    let limit = Duration::from_secs(u64::from(slot.max_duration_secs));
+    let ended = relay(&mut customer, &mut staff, &mut tracks, limit).await;
     match ended {
         Ended::Customer => hangup_any(&state, leg_id, true).await,
         Ended::Staff => {
             super::calls::hangup_line(&state, &slot).await;
             state.calls.remove(leg_id);
+        }
+        Ended::TimeUp => {
+            super::calls::hangup_line(&state, &slot).await;
+            hangup_any(&state, leg_id, true).await;
         }
     }
     drop(guard);

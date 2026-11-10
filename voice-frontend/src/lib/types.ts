@@ -397,6 +397,8 @@ export interface Options {
   greeting_max_chars: number;
   call_hours: { enforced: boolean; start_hour: number; end_hour: number; timezone: string; open_now: boolean };
   embedding_model_ready: boolean;
+  /** Appointment booking can be switched on (the platform's own organisation). */
+  booking_available: boolean;
 }
 
 export type Role = "super_admin" | "org_admin" | "staff";
@@ -475,6 +477,8 @@ export interface MonthUsage {
 
 export interface BillingSummary extends BillingAccount {
   currency: "INR";
+  /** Set aside for calls in progress; not charged yet. */
+  held: number;
   this_month: MonthUsage;
 }
 

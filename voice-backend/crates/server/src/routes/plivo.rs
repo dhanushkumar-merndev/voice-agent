@@ -383,11 +383,12 @@ pub async fn inbound(
         Ok(id) => {
             let ws = calls::stream_url(&state, id);
             let status_cb = format!("{}/plivo/stream-status/{id}", state.config.public_base_url);
-            Ok(xml_response(xml::stream_answer(
-                &ws,
-                &status_cb,
-                INBOUND_MAX_SECS + 120,
-            )))
+            // What the organisation can pay for bounds the whole call.
+            let max = state
+                .calls
+                .get(id)
+                .map_or(INBOUND_MAX_SECS, |s| s.max_duration_secs);
+            Ok(xml_response(xml::stream_answer(&ws, &status_cb, max + 120)))
         }
         Err(why) => {
             tracing::info!(number = %number, caller = %mask_phone(&caller), %why, "inbound call rejected");
@@ -404,6 +405,20 @@ async fn take_inbound(
     caller: &str,
     uuid: &str,
 ) -> Result<CallId, String> {
+    // Plivo may ask again for a call we already took (a slow first answer):
+    // give the same call, never a second one or a busy tone.
+    let taken: Option<(uuid::Uuid,)> =
+        sqlx::query_as("SELECT id FROM calls WHERE plivo_call_uuid = $1")
+            .bind(uuid)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+    if let Some((id,)) = taken {
+        return match state.calls.get(CallId(id)) {
+            Some(_) => Ok(CallId(id)),
+            None => Err("that call has already ended".into()),
+        };
+    }
     if state.lifecycle.is_draining() {
         return Err("server is shutting down".into());
     }
@@ -424,12 +439,13 @@ async fn take_inbound(
         return Err(format!("feature `{feature}` is off for the organisation"));
     }
     calls::check_concurrency(state, tenant, org.max_concurrent_calls).map_err(|e| e.to_string())?;
-    let cap = billing::can_start_call(&state.db, tenant, kind)
+    let id = CallId::new();
+    let cap = billing::can_start_call(state, tenant, kind, id, INBOUND_MAX_SECS)
         .await
         .map_err(|e| e.to_string())?;
+    let hold = state.calls.hold_guard(id);
     let max = cap.map_or(INBOUND_MAX_SECS, |c| c.clamp(10, INBOUND_MAX_SECS));
 
-    let id = CallId::new();
     sqlx::query(
         "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, language, max_duration_secs, \
            status, plivo_call_uuid, started_at, answered_at, direction, business_number, handled_by) \
@@ -461,6 +477,7 @@ async fn take_inbound(
     slot.stage = Mutex::new(Stage::now("menu"));
     let slot = Arc::new(slot);
     state.calls.insert(slot);
+    hold.keep();
     if let Some(plivo) = state.plivo.clone() {
         let uuid = uuid.to_owned();
         let callback = format!("{}/plivo/recording/{id}", state.config.public_base_url);

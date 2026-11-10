@@ -31,7 +31,7 @@ use super::{
     postcall,
     registry::CallPlan,
     registry::CallSlot,
-    util::{check_call_hours, is_e164, is_language, stream_token},
+    util::{check_call_hours, check_destination, is_e164, is_language, stream_token},
 };
 use crate::state::AppState;
 
@@ -134,15 +134,31 @@ pub async fn create(
             "`to` must be an E.164 number like +919876543210",
         ));
     }
+    if !simulated {
+        check_destination(&state.config.limits, &req.to, "`to`")?;
+    }
     let ring_timeout = req.ring_timeout_secs.unwrap_or(DEFAULT_RING_TIMEOUT_SECS);
     if !(10..=120).contains(&ring_timeout) {
         return Err(AppError::bad_request(
             "`ring_timeout_secs` must be between 10 and 120",
         ));
     }
-    // Money before the slow work (greeting audio, knowledge search).
-    let cap = super::billing::can_start_call(&state.db, tenant, super::billing::Kind::Ai).await?;
+    // Money before the slow work (greeting audio, knowledge search). What
+    // the call may cost is held until it ends; the guard frees it on every
+    // early return below.
     let call_id = CallId::new();
+    let want = planned_secs(state, tenant, &req).await;
+    let cap =
+        super::billing::can_start_call(state, tenant, super::billing::Kind::Ai, call_id, want)
+            .await?;
+    let hold = state.calls.hold_guard(call_id);
+    // The caller ID is always one of the organisation's own numbers. Without
+    // Plivo the request is refused further down, after it is validated.
+    let from = if simulated || state.plivo.is_none() {
+        None
+    } else {
+        Some(caller_id(state, tenant, req.from.as_deref()).await?)
+    };
     let ai = prepare_ai(
         state,
         tenant,
@@ -154,8 +170,8 @@ pub async fn create(
     .await?;
     let max_duration = ai.max_duration;
     sqlx::query(
-        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown, crm_call_id, crm_context_token, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8), $14, $15, $16)",
+        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown, crm_call_id, crm_context_token, created_by, business_number) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8), $14, $15, $16, $17)",
     )
     .bind(call_id.0)
     .bind(tenant.0)
@@ -173,6 +189,7 @@ pub async fn create(
     .bind(req.crm.as_ref().map(|c| c.call_id))
     .bind(req.crm.as_ref().map(|c| c.context_token.as_str()))
     .bind(created_by)
+    .bind(&from)
     .execute(&state.db)
     .await?;
 
@@ -187,9 +204,10 @@ pub async fn create(
     slot.booking = ai.booking;
     let slot = Arc::new(slot);
     state.calls.insert(slot.clone());
+    hold.keep();
 
     if !simulated {
-        if let Err(e) = dial(state, &slot, &req.to, req.from.as_deref(), ring_timeout).await {
+        if let Err(e) = dial(state, &slot, &req.to, from.as_deref(), ring_timeout).await {
             state.calls.remove(call_id);
             sqlx::query("UPDATE calls SET status = 'failed', end_reason = $2, ended_at = now() WHERE id = $1")
                 .bind(call_id.0)
@@ -200,6 +218,24 @@ pub async fn create(
         }
     }
     Ok(slot)
+}
+
+/// The longest a call is meant to last, known before it is prepared: the
+/// request's limit, else the agent's, else the default. Used to size the
+/// money held for the call.
+pub(crate) async fn planned_secs(state: &AppState, tenant: TenantId, req: &CreateCall) -> u32 {
+    let from_agent = match (req.max_duration_secs, req.agent_id) {
+        (None, Some(id)) => super::agents::get(state, tenant, id)
+            .await
+            .ok()
+            .and_then(|a| a.max_duration_secs)
+            .and_then(|d| u32::try_from(d).ok()),
+        _ => None,
+    };
+    req.max_duration_secs
+        .or(from_agent)
+        .unwrap_or(state.config.pipeline.default_max_duration_secs)
+        .clamp(10, 3600)
 }
 
 /// Why an AI agent is being prepared.
@@ -269,6 +305,31 @@ pub(crate) async fn prepare_ai(
     }
     let booking = req.booking.unwrap_or(false);
     let mut fields = agent.as_ref().map(|a| a.fields.clone()).unwrap_or_default();
+    // Built-in personas and the CRM link belong to the platform's own
+    // organisation; every other organisation uses its agents.
+    if tenant != DEFAULT_TENANT {
+        if req.persona.is_some() {
+            return Err(AppError::bad_request(
+                "`persona` is not available to this organisation; use an `agent_id`",
+            ));
+        }
+        if req.crm.is_some() {
+            return Err(AppError::bad_request(
+                "`crm` is not available to this organisation",
+            ));
+        }
+        // Organisations pay one rate per AI minute, whatever the model costs.
+        if req.llm_model.is_some() || req.tts_model.is_some() {
+            return Err(AppError::bad_request(
+                "`llm_model` and `tts_model` cannot be chosen by this organisation",
+            ));
+        }
+        if booking {
+            return Err(AppError::bad_request(
+                "appointment booking is not available to this organisation",
+            ));
+        }
+    }
     if let Some(link) = &req.crm {
         link.validate()?;
     }
@@ -621,6 +682,54 @@ pub(crate) fn check_concurrency(
     Ok(())
 }
 
+/// The organisation's caller ID: `wanted` if it is one of its numbers, else
+/// its first number. Only the platform's own organisation may fall back to
+/// `PLIVO_FROM_NUMBER`, so one organisation can never show another's number.
+pub async fn caller_id(
+    state: &AppState,
+    tenant: TenantId,
+    wanted: Option<&str>,
+) -> Result<String, AppError> {
+    let numbers: Vec<(String,)> =
+        sqlx::query_as("SELECT number FROM phone_numbers WHERE tenant_id = $1 ORDER BY created_at")
+            .bind(tenant.0)
+            .fetch_all(&state.db)
+            .await?;
+    // `PLIVO_FROM_NUMBER` is the platform organisation's, unless the
+    // platform admin has since given that number to someone else.
+    let mut own_default = (tenant == DEFAULT_TENANT)
+        .then(|| state.config.plivo.from_number.clone())
+        .flatten();
+    if let Some(n) = &own_default {
+        let taken: Option<(i32,)> = sqlx::query_as(
+            "SELECT 1 FROM phone_numbers WHERE number = $1 AND tenant_id IS DISTINCT FROM $2",
+        )
+        .bind(n)
+        .bind(tenant.0)
+        .fetch_optional(&state.db)
+        .await?;
+        if taken.is_some() {
+            own_default = None;
+        }
+    }
+    if let Some(w) = wanted {
+        if numbers.iter().any(|(n,)| n == w) || own_default.as_deref() == Some(w) {
+            return Ok(w.to_owned());
+        }
+        return Err(AppError::bad_request(
+            "`from` is not one of this organisation's numbers",
+        ));
+    }
+    if let Some((n,)) = numbers.into_iter().next() {
+        return Ok(n);
+    }
+    own_default.ok_or_else(|| {
+        AppError::bad_request(
+            "this organisation has no phone number yet; ask the platform admin for one",
+        )
+    })
+}
+
 pub(crate) async fn dial(
     state: &AppState,
     slot: &CallSlot,
@@ -628,13 +737,15 @@ pub(crate) async fn dial(
     from: Option<&str>,
     ring_timeout: u32,
 ) -> Result<(), AppError> {
-    let from = from.or(state.config.plivo.from_number.as_deref());
     let (Some(plivo), Some(from)) = (&state.plivo, from) else {
         return Err(AppError::new(
             ErrorCode::ProviderNotConfigured,
             "Plivo is not configured",
         ));
     };
+    // Every customer call leaves through here: the last line of defence
+    // against a destination the platform does not dial.
+    check_destination(&state.config.limits, to, "the number")?;
     let base = &state.config.public_base_url;
     let id = slot.id;
     let answer = format!("{base}/plivo/answer/{id}");

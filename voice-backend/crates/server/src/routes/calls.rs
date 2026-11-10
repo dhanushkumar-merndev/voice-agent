@@ -742,5 +742,6 @@ pub async fn review_call(
             "the call is still going; review it after it ends",
         )));
     }
+    crate::services::util::check_spend_rate(&state, p.tenant)?;
     Ok(Json(training::review(&state, p.tenant, id, None).await?))
 }

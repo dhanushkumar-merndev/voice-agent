@@ -598,6 +598,7 @@ pub async fn preview(
     p: Principal,
     body: Bytes,
 ) -> ApiResult<Response> {
+    crate::services::util::check_spend_rate(&state, p.tenant)?;
     let req: PreviewBody = parse(&body)?;
     let n = req.text.trim().chars().count();
     if n == 0 || n > 1000 {

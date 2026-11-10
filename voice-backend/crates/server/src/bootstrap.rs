@@ -216,6 +216,9 @@ pub async fn build_state(
         lines,
         pipeline,
         call_limiter: Arc::new(RateLimiter::keyed(Quota::per_minute(per_minute))),
+        spend_limiter: Arc::new(RateLimiter::keyed(Quota::per_minute(
+            NonZeroU32::new(20).unwrap_or(NonZeroU32::MIN),
+        ))),
         auth: Arc::new(crate::services::auth::AuthService::new()),
         booking,
         desk: Arc::default(),
@@ -233,6 +236,10 @@ pub fn spawn_housekeeping(state: &AppState) {
             let removed = s.calls.sweep(Duration::from_secs(15 * 60));
             if removed > 0 {
                 tracing::info!(removed, "swept stale call slots");
+            }
+            let freed = s.desk.release_stale(|call| s.calls.get(call).is_some());
+            if freed > 0 {
+                tracing::warn!(freed, "freed staff left busy by a call that is gone");
             }
             close_abandoned_calls(&s).await;
             crate::services::billing::charge_missed(&s).await;
