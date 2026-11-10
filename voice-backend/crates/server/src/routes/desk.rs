@@ -208,7 +208,7 @@ pub async fn click_to_call(
     let (user, name, phone) = me(&state, &p).await?;
     let Some(phone) = phone else {
         return Err(AppError::bad_request(
-            "add your mobile number to your profile first; that is the phone we ring",
+            "add your mobile number first (account menu → My mobile number); that is the phone we ring",
         )
         .into());
     };

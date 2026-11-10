@@ -79,7 +79,7 @@ fn clean_name(raw: &str) -> Result<String, AppError> {
     Ok(n.to_owned())
 }
 
-fn clean_phone(raw: Option<String>) -> Result<Option<String>, AppError> {
+pub(crate) fn clean_phone(raw: Option<String>) -> Result<Option<String>, AppError> {
     match raw
         .map(|p| p.replace([' ', '-'], ""))
         .filter(|p| !p.is_empty())

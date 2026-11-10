@@ -44,6 +44,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/ping", get(ping))
         .route("/v1/me", get(auth::me))
         .route("/v1/me/password", put(auth::change_password))
+        .route("/v1/me/phone", put(auth::set_phone))
         .route("/v1/auth/logout", post(auth::logout))
         .route("/v1/users", get(users::list_users).post(users::create_user))
         .route(

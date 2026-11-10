@@ -33,7 +33,7 @@ export function DeskToggle() {
       <TooltipContent>
         {d.hasPhone
           ? `Online: waiting calls are offered to you; we ring your mobile when you accept. ${d.callsToday} call${d.callsToday === 1 ? "" : "s"} today.`
-          : "Ask an admin to add your mobile number under Team first."}
+          : "Add your mobile number first: account menu (bottom left) → My mobile number."}
       </TooltipContent>
     </Tooltip>
   );

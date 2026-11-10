@@ -164,7 +164,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         online,
         busy,
         callsToday,
-        hasPhone,
+        // The signed-in person's own record is fresher than the ticket's
+        // answer (they may have just added or removed their number).
+        hasPhone: me?.user ? !!me.user.phone : hasPhone,
         offer,
         call,
         error,

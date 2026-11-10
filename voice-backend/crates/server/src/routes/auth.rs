@@ -87,6 +87,35 @@ pub async fn me(State(state): State<AppState>, p: Principal) -> ApiResult<Json<V
 /// `PUT /v1/me/password` body.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MyPhone {
+    phone: Option<String>,
+}
+
+/// `PUT /v1/me/phone`: your own mobile number, the phone rung when you
+/// accept a call or press Call. `null` or "" removes it.
+pub async fn set_phone(
+    State(state): State<AppState>,
+    p: Principal,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let Some(id) = p.user_id() else {
+        return Err(AppError::bad_request("only a signed-in person has a mobile number").into());
+    };
+    let req: MyPhone = parse(&body)?;
+    let phone = crate::routes::users::clean_phone(req.phone)?;
+    if let Some(ph) = &phone {
+        crate::services::util::check_destination(&state.config.limits, ph, "`phone`")?;
+    }
+    sqlx::query("UPDATE users SET phone = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(&phone)
+        .execute(&state.db)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(json!({ "phone": phone })))
+}
+
+#[derive(Deserialize)]
 struct ChangePassword {
     current_password: String,
     new_password: String,

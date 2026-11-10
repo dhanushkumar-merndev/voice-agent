@@ -221,6 +221,11 @@ check(r.json?.server?.limits?.cpu_cores > 0 && r.json.server.samples.at(-1)?.mem
 const lastT = r.json?.org?.samples.at(-1)?.t ?? 0;
 r = await req("GET", `/api/v1/metrics?since=${lastT}`);
 check(r.status === 200 && r.json.org.samples.every((x) => x.t > lastT), "metrics: only newer samples when asked");
+// Only the refusal is tested: a valid PUT would overwrite the admin's real mobile.
+r = await req("PUT", "/api/v1/me/phone", { body: { phone: "12345" } });
+check(r.status === 400 && /E\.164/.test(r.json?.error?.message ?? ""), "my mobile number: an invalid number is refused", r.text);
+r = await req("GET", "/api/v1/me");
+check(r.status === 200 && "phone" in (r.json?.user ?? {}), "my mobile number is part of /me", r.text.slice(0, 200));
 r = await req("POST", "/api/v1/api-keys", { body: { name: "e2e", scopes: ["read"] } });
 check(r.status === 201 && r.json.key?.startsWith("vk_"), "API key created and shown once");
 const keyId = r.json.id;

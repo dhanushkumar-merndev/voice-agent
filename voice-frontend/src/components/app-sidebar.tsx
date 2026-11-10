@@ -19,6 +19,7 @@ import {
   PhoneIcon,
   PhoneIncomingIcon,
   PhoneOutgoingIcon,
+  SmartphoneIcon,
   UsersIcon,
   WalletIcon,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import { toast } from "sonner";
 
 import { ROLE_LABEL, canManage, useMe } from "@/components/account/me-provider";
 import { ChangePasswordDialog } from "@/components/account/change-password";
+import { MyPhoneDialog } from "@/components/account/my-phone";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -164,6 +166,7 @@ function OrgHeader({ me }: { me: Me | undefined }) {
 export function AppSidebar() {
   const { me } = useMe();
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -231,6 +234,10 @@ export function AppSidebar() {
                       <KeyRoundIcon />
                       Change password
                     </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setPhoneOpen(true)}>
+                      <SmartphoneIcon />
+                      My mobile number
+                    </DropdownMenuItem>
                     <DropdownMenuSeparator />
                   </>
                 )}
@@ -245,6 +252,7 @@ export function AppSidebar() {
       </SidebarFooter>
       <SidebarRail />
       <ChangePasswordDialog open={passwordOpen} onOpenChange={setPasswordOpen} />
+      <MyPhoneDialog open={phoneOpen} onOpenChange={setPhoneOpen} />
     </Sidebar>
   );
 }

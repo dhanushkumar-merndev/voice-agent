@@ -572,7 +572,9 @@ impl Config {
                 prompts_dir: PathBuf::from(env.string_or("PROMPTS_DIR", "prompts")),
                 config_dir: PathBuf::from(env.string_or("CONFIG_DIR", "config")),
                 models_dir: PathBuf::from(env.string_or("MODELS_DIR", "models")),
-                vad_threads: env.parse_or("VAD_THREADS", default_threads(4)),
+                // One VAD worker per core: the stress test showed 4 workers capping
+                // a 16-core server at about 2,000 calls with CPU to spare.
+                vad_threads: env.parse_or("VAD_THREADS", default_threads(32)),
                 embed_threads: env.parse_or("EMBED_THREADS", default_threads(2)),
             },
             fake: FakeConfig {

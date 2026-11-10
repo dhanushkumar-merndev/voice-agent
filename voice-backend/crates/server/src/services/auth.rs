@@ -221,7 +221,9 @@ pub fn required_perm(method: &Method, route: &str) -> Perm {
         return Perm::Manage;
     }
     match route {
-        "/v1/me" | "/v1/me/password" | "/v1/auth/logout" | "/v1/ping" => return Perm::Read,
+        "/v1/me" | "/v1/me/password" | "/v1/me/phone" | "/v1/auth/logout" | "/v1/ping" => {
+            return Perm::Read
+        }
         // Any staff member may open their desk screen.
         "/v1/desk/ticket" => return Perm::Read,
         // A search is a read, even though it is a POST.
