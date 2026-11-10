@@ -91,6 +91,41 @@ struct RecordingList {
     objects: Vec<Recording>,
 }
 
+/// A Plivo application (what Plivo calls when a linked number is rung).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Application {
+    /// Application ID.
+    pub app_id: String,
+    /// Name.
+    pub app_name: String,
+    /// Answer URL.
+    #[serde(default)]
+    pub answer_url: String,
+    /// Hangup URL.
+    #[serde(default)]
+    pub hangup_url: String,
+}
+
+#[derive(Deserialize)]
+struct ApplicationList {
+    #[serde(default)]
+    objects: Vec<Application>,
+}
+
+#[derive(Deserialize)]
+struct CreatedApplication {
+    app_id: String,
+}
+
+#[derive(Serialize)]
+struct ApplicationParams<'a> {
+    app_name: &'a str,
+    answer_url: &'a str,
+    answer_method: &'static str,
+    hangup_url: &'a str,
+    hangup_method: &'static str,
+}
+
 #[derive(Serialize)]
 struct RecordParams<'a> {
     time_limit: u32,
@@ -223,6 +258,70 @@ impl PlivoClient {
             .send()
             .await?;
         Ok(check(resp).await?.bytes().await?)
+    }
+
+    /// Finds the application named `name` and points it at the given URLs,
+    /// creating it if missing. Returns its ID. Used once per server to send
+    /// inbound calls on the organisations' numbers here.
+    pub async fn ensure_application(
+        &self,
+        name: &str,
+        answer_url: &str,
+        hangup_url: &str,
+    ) -> Result<String, PlivoError> {
+        let params = ApplicationParams {
+            app_name: name,
+            answer_url,
+            answer_method: "POST",
+            hangup_url,
+            hangup_method: "POST",
+        };
+        let resp = self
+            .http
+            .get(format!("{}/Application/", self.base))
+            .query(&[("limit", "20")])
+            .basic_auth(&self.auth_id, Some(&self.auth_token))
+            .send()
+            .await?;
+        let list: ApplicationList = check(resp).await?.json().await?;
+        if let Some(app) = list.objects.into_iter().find(|a| a.app_name == name) {
+            if app.answer_url != answer_url || app.hangup_url != hangup_url {
+                let resp = self
+                    .http
+                    .post(format!("{}/Application/{}/", self.base, app.app_id))
+                    .basic_auth(&self.auth_id, Some(&self.auth_token))
+                    .json(&params)
+                    .send()
+                    .await?;
+                check(resp).await?;
+            }
+            return Ok(app.app_id);
+        }
+        let resp = self
+            .http
+            .post(format!("{}/Application/", self.base))
+            .basic_auth(&self.auth_id, Some(&self.auth_token))
+            .json(&params)
+            .send()
+            .await?;
+        let created: CreatedApplication = check(resp).await?.json().await?;
+        Ok(created.app_id)
+    }
+
+    /// Links a rented number (E.164, `+` optional) to an application.
+    pub async fn link_number(&self, number: &str, app_id: &str) -> Result<(), PlivoError> {
+        let resp = self
+            .http
+            .post(format!(
+                "{}/Number/{}/",
+                self.base,
+                number.trim_start_matches('+')
+            ))
+            .basic_auth(&self.auth_id, Some(&self.auth_token))
+            .json(&serde_json::json!({ "app_id": app_id }))
+            .send()
+            .await?;
+        check(resp).await.map(|_| ())
     }
 
     /// Permanently deletes a recording from Plivo.

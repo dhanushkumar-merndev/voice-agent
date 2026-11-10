@@ -4188,6 +4188,7 @@ dependencies = [
  "testcontainers",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
  "tower",
  "tower-http",

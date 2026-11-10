@@ -15,3 +15,9 @@ max_duration_closing = "I need to wrap up now. Our team will follow up with you.
 
 # Common reply openers, cached as audio so replies starting with one play instantly.
 phrases = ["Understood.", "I see.", "Certainly.", "Got it.", "Sure.", "Okay.", "Right.", "Of course.", "No problem.", "Thank you.", "Hello.", "That makes sense.", "Thanks for sharing that."]
+
+# Inbound calls and the IVR.
+inbound_greeting = "Hello, how can I help you today?"
+unavailable = "Sorry, no one can take your call right now. Please call again later."
+voicemail_prompt = "Please leave your message after the tone. Press hash or hang up when you are done."
+invalid_key = "Sorry, that is not an option."

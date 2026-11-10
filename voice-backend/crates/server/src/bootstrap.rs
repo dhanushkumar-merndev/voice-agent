@@ -235,6 +235,7 @@ pub fn spawn_housekeeping(state: &AppState) {
             }
             close_abandoned_calls(&s).await;
             crate::services::billing::charge_missed(&s).await;
+            crate::services::billing::charge_rentals(&s).await;
             if let Err(e) = sqlx::query("DELETE FROM auth_sessions WHERE expires_at < now()")
                 .execute(&s.db)
                 .await

@@ -14,6 +14,27 @@ use dashmap::DashMap;
 use pipeline::{CallCommand, CallParams, Prewarmed};
 use tokio::sync::mpsc;
 
+/// What a call does once its audio stream connects.
+#[derive(Debug)]
+pub enum CallPlan {
+    /// The AI agent talks from the first moment (outbound calls).
+    Ai(Box<CallParams>),
+    /// A customer called one of the organisation's numbers: the number's
+    /// route (IVR menu, agent, ...) decides what happens.
+    Inbound(InboundPlan),
+}
+
+/// An inbound call before it is routed.
+#[derive(Debug, Clone)]
+pub struct InboundPlan {
+    /// The organisation's number that was called.
+    pub business_number: String,
+    /// The caller's number.
+    pub caller: String,
+    /// What the number does.
+    pub route: super::ivr::Action,
+}
+
 /// One call in flight.
 #[derive(Debug)]
 pub struct CallSlot {
@@ -21,10 +42,12 @@ pub struct CallSlot {
     pub id: CallId,
     /// Tenant.
     pub tenant: TenantId,
-    /// Knowledge base bound to this call.
+    /// Knowledge base bound to this call (AI calls).
     pub kb_id: Option<KbId>,
-    /// Pipeline parameters.
-    pub params: CallParams,
+    /// What runs on the call's audio stream.
+    pub plan: CallPlan,
+    /// The AI agent may check and book appointments.
+    pub booking: bool,
     /// Max duration in seconds (for Plivo time limits).
     pub max_duration_secs: u32,
     /// Simulator call (no Plivo leg).

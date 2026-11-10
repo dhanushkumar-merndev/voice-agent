@@ -326,6 +326,7 @@ async fn persist(state: &AppState, slot: &CallSlot, o: &CallOutcome) -> Result<(
            cost_inr = $7 + COALESCE((cost_breakdown->>'extraction')::float8, 0) \
              + COALESCE((cost_breakdown->>'stt_retranscribe')::float8, 0) \
              + COALESCE((cost_breakdown->>'tts_greeting')::float8, 0) \
+             + COALESCE((cost_breakdown->>'tts_ivr')::float8, 0) \
              + COALESCE((cost_breakdown->>'review')::float8, 0), \
            cost_breakdown = cost_breakdown || $8 \
          WHERE id = $1",
@@ -392,10 +393,12 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
     let transcript = turns
         .iter()
         .map(|(role, text)| {
-            format!(
-                "{}: {text}",
-                if role == "user" { "Caller" } else { "Agent" }
-            )
+            let who = match role.as_str() {
+                "user" => "Caller",
+                "staff" => "Staff",
+                _ => "Agent",
+            };
+            format!("{who}: {text}")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -407,7 +410,7 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
         }
     }
     let mut system = format!(
-        "You extract structured lead data from a sales phone call transcript. Today is {} (India time); \
+        "You extract structured lead data from a business phone call transcript (a sales call, an inbound enquiry or a voicemail). Today is {} (India time); \
          turn relative dates such as \"tomorrow\" or \"next Saturday\" into YYYY-MM-DD. \
          Return only a JSON object with keys name (in English letters as normally written, never spelled out letter by letter), \
          interest_level (high|medium|low|none), budget, \

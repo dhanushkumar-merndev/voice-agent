@@ -14,3 +14,9 @@ max_duration_closing = "ఇప్పుడు కాల్ ముగించా
 
 # Common reply openers, cached as audio so replies starting with one play instantly.
 phrases = ["సరే.", "అర్థమైంది.", "ధన్యవాదాలు.", "అవును.", "చాలా మంచిది.", "తప్పకుండా.", "నమస్కారం."]
+
+# Inbound calls and the IVR.
+inbound_greeting = "నమస్కారం, నేను మీకు ఎలా సహాయం చేయగలను?"
+unavailable = "క్షమించండి, ఇప్పుడు ఎవరూ మీ కాల్ తీసుకోలేకపోతున్నారు. కాసేపటి తర్వాత మళ్ళీ కాల్ చేయండి."
+voicemail_prompt = "బీప్ తర్వాత మీ సందేశం చెప్పండి. పూర్తయ్యాక హాష్ నొక్కండి లేదా కాల్ కట్ చేయండి."
+invalid_key = "క్షమించండి, అది సరైన ఎంపిక కాదు."

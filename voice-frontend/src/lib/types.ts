@@ -26,10 +26,25 @@ export interface CallSummary {
   /** What the organisation was charged, GST included; null until priced. */
   charge: number | null;
   charge_pending: boolean;
+  direction: CallDirection;
+  handled_by: HandledBy;
+  /** The last menu option the caller pressed (inbound). */
+  ivr_label: string | null;
   /** Real cost: platform admin only. */
   cost_excl_gst?: number;
   cost_incl_gst?: number;
   telephony_pending?: boolean;
+}
+
+export type CallDirection = "outbound" | "inbound";
+export type HandledBy = "ai" | "staff" | "ivr";
+
+/** One step through the IVR: a key pressed (or none) in a menu. */
+export interface IvrStep {
+  menu: string;
+  digit: string | null;
+  label: string | null;
+  at_ms: number;
 }
 
 export interface CallList {
@@ -76,6 +91,14 @@ export interface CallDetail {
   ended_at: string | null;
   duration_secs: number | null;
   end_reason: string | null;
+  direction: CallDirection;
+  /** The organisation's number: caller ID out, number dialled in. */
+  business_number: string | null;
+  handled_by: HandledBy;
+  ivr_menu_id: string | null;
+  ivr_path: IvrStep[] | null;
+  /** Seconds in menus before the agent (or staff) took the call. */
+  ivr_secs: number | null;
   in_progress: boolean;
   transcript: {
     seq: number;
@@ -436,6 +459,9 @@ export interface MonthUsage {
   month: string;
   charged_calls: number;
   by_kind: { kind: ChargeKind; label: string; calls: number; minutes: number; billed_minutes: number; amount: number }[];
+  /** Numbers rented this month and their rent, GST included. */
+  numbers: number;
+  number_rental: number;
   gst: number;
   total: number;
   credited: number;
@@ -515,4 +541,51 @@ export interface OrgSummary extends Org {
   users: number;
   calls_30d: number;
   billing: BillingAccount;
+}
+
+/** What happens next on an inbound call (a number's route, a menu key). */
+export type IvrAction =
+  | { type: "menu"; id: string }
+  | { type: "agent"; id: string; greeting?: string }
+  | { type: "team"; id: string }
+  | { type: "message"; text: string }
+  | { type: "voicemail"; prompt?: string }
+  | { type: "hangup" };
+
+export interface IvrOption {
+  digit: string;
+  label: string;
+  action: IvrAction;
+}
+
+export interface IvrMenu {
+  id: string;
+  name: string;
+  language: string;
+  voice: string | null;
+  prompt: string;
+  options: IvrOption[];
+  no_input: IvrAction;
+  invalid_text: string;
+  repeats: number;
+  timeout_secs: number;
+  updated_at: string;
+}
+
+export interface PhoneNumber {
+  id: string;
+  org_id: string | null;
+  org_name: string | null;
+  number: string;
+  label: string;
+  /** null = calls to it are not answered. */
+  route: IvrAction | null;
+  updated_at: string;
+}
+
+export interface AdminNumbers {
+  numbers: PhoneNumber[];
+  plivo_configured: boolean;
+  answer_url: string;
+  hangup_url: string;
 }

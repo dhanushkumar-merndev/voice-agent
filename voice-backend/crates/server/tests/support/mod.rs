@@ -55,11 +55,23 @@ pub async fn connect(url: &str) -> PgPool {
 }
 
 pub fn test_config(database_url: &str) -> Config {
+    test_config_with(database_url, &[])
+}
+
+/// [`test_config`] plus extra variables (they win).
+pub fn test_config_with(database_url: &str, extra: &[(&str, &str)]) -> Config {
+    let extra: Vec<(String, String)> = extra
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let prompts = root.join("prompts").display().to_string();
     let config_dir = root.join("config").display().to_string();
     let database_url = database_url.to_owned();
     Config::from_lookup(move |key| {
+        if let Some((_, v)) = extra.iter().find(|(k, _)| k == key) {
+            return Some(v.clone());
+        }
         let v = match key {
             "PUBLIC_BASE_URL" => "http://localhost:8080",
             "API_KEY" => ROOT,
@@ -146,6 +158,11 @@ pub struct Harness {
 }
 
 pub async fn start() -> Harness {
+    start_with(&[]).await
+}
+
+/// [`start`] with extra configuration variables.
+pub async fn start_with(extra: &[(&str, &str)]) -> Harness {
     let (container, url) = match std::env::var("TEST_DATABASE_URL") {
         Ok(url) => (None, url),
         Err(_) => {
@@ -161,7 +178,7 @@ pub async fn start() -> Harness {
     auth::seed_super_admin(&pool, &owner_config())
         .await
         .unwrap();
-    let config = test_config(&url);
+    let config = test_config_with(&url, extra);
     let assets = Assets::load(&config.paths.prompts_dir, &config.paths.config_dir).unwrap();
     let state = bootstrap::build_state(
         config,

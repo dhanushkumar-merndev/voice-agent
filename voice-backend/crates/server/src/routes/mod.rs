@@ -6,6 +6,7 @@ pub mod auth;
 pub mod billing;
 pub mod calls;
 pub mod health;
+pub mod ivr;
 pub mod kb;
 pub mod plivo;
 pub mod stats;

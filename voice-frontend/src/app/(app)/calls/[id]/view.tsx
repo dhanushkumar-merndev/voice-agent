@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { CalendarCheckIcon, DownloadIcon, PhoneOffIcon } from "lucide-react";
+import { CalendarCheckIcon, DownloadIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { TurnLatencyChart } from "@/components/charts";
@@ -68,10 +68,16 @@ export function CallView({ id }: { id: string }) {
   return (
     <>
       <PageHeader
-        title={c.extracted_fields?.name || c.lead_name}
+        title={c.extracted_fields?.name || c.lead_name || (c.direction === "inbound" ? "Caller" : "Call")}
         description={
           <span className="flex flex-wrap items-center gap-2">
             <StatusBadge status={c.status} live={live} />
+            {c.direction === "inbound" && (
+              <span className="inline-flex items-center gap-1">
+                <PhoneIncomingIcon className="size-3.5" />
+                Incoming{c.business_number && ` on ${c.business_number}`}
+              </span>
+            )}
             <span className="tabular-nums">{mask(c.to)}</span>
             <span>·</span>
             <span>{dateTime(c.created_at)}</span>
@@ -105,11 +111,11 @@ export function CallView({ id }: { id: string }) {
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
-          ) : (
+          ) : c.direction === "outbound" ? (
             <Button variant="outline" asChild>
               <Link href={c.agent_id ? `/calls/new?agent=${c.agent_id}` : "/calls/new"}>Call again</Link>
             </Button>
-          )
+          ) : undefined
         }
       />
 
@@ -134,6 +140,7 @@ export function CallView({ id }: { id: string }) {
         </Card>
 
         <div className="grid content-start gap-4">
+          {c.direction === "inbound" && <IvrPath c={c} />}
           <Recording c={c} />
           <Lead c={c} />
           <CallReviewCard key={`${c.review?.reviewed_at ?? ""}-${c.rating ?? ""}`} c={c} reload={call.reload} />
@@ -197,6 +204,43 @@ export function CallView({ id }: { id: string }) {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+const HANDLED: Record<CallDetail["handled_by"], string> = {
+  ai: "AI agent",
+  staff: "Staff",
+  ivr: "IVR only (menu, message or voicemail)",
+};
+
+/** Keys the caller pressed and who took the call. */
+function IvrPath({ c }: { c: CallDetail }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Incoming call</CardTitle>
+        <CardDescription>
+          Handled by {HANDLED[c.handled_by]}
+          {c.ivr_secs !== null && c.ivr_secs > 0 && ` · ${duration(c.ivr_secs)} in menus`}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {c.ivr_path?.length ? (
+          <ol className="grid gap-1.5 text-sm">
+            {c.ivr_path.map((s, i) => (
+              <li key={i} className="flex items-baseline gap-2">
+                <kbd className="inline-flex size-6 shrink-0 items-center justify-center rounded border bg-muted font-mono text-xs">{s.digit ?? "–"}</kbd>
+                <span className="font-medium">{s.label ?? "Not an option"}</span>
+                <span className="truncate text-muted-foreground">in {s.menu}</span>
+                <span className="ml-auto text-xs text-muted-foreground tabular-nums">{(s.at_ms / 1000).toFixed(0)} s</span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="text-sm text-muted-foreground">No menu: the number went straight to {HANDLED[c.handled_by].toLowerCase()}.</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

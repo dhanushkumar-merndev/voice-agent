@@ -11,8 +11,11 @@ import {
   KeyRoundIcon,
   LandmarkIcon,
   LayoutDashboardIcon,
+  ListTreeIcon,
   LogOutIcon,
   PhoneCallIcon,
+  PhoneIcon,
+  PhoneIncomingIcon,
   PhoneOutgoingIcon,
   UsersIcon,
   WalletIcon,
@@ -56,6 +59,8 @@ const WORK: NavItem[] = [
   { href: "/calls", label: "Calls", icon: PhoneCallIcon },
   { href: "/agents", label: "Agents", icon: BotIcon },
   { href: "/knowledge", label: "Knowledge bases", icon: BookOpenIcon },
+  { href: "/ivr", label: "IVR menus", icon: ListTreeIcon, show: canManage },
+  { href: "/numbers", label: "Phone numbers", icon: PhoneIncomingIcon, show: canManage },
 ];
 
 const SETTINGS: NavItem[] = [
@@ -63,6 +68,7 @@ const SETTINGS: NavItem[] = [
   { href: "/billing", label: "Billing", icon: WalletIcon, show: canManage },
   { href: "/settings/api", label: "API keys", icon: KeyRoundIcon, show: canManage },
   { href: "/admin/orgs", label: "Organisations", icon: Building2Icon, show: (me) => !!me?.platform },
+  { href: "/admin/numbers", label: "Numbers", icon: PhoneIcon, show: (me) => !!me?.platform },
   { href: "/admin/billing", label: "Billing & rates", icon: LandmarkIcon, show: (me) => !!me?.platform },
 ];
 

@@ -7,6 +7,8 @@ pub mod booking;
 pub mod calls;
 pub mod crm;
 pub mod idempotency;
+pub mod inbound;
+pub mod ivr;
 pub mod lines;
 pub mod postcall;
 pub mod prompt_edit;

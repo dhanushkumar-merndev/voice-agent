@@ -29,6 +29,7 @@ use super::{
     booking::{BookOutcome, Booking},
     crm::CrmRef,
     postcall,
+    registry::CallPlan,
     registry::CallSlot,
     util::{check_call_hours, is_e164, is_language, stream_token},
 };
@@ -38,7 +39,7 @@ use crate::state::AppState;
 const DEFAULT_RING_TIMEOUT_SECS: u32 = 45;
 
 /// `POST /v1/calls` body.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateCall {
     /// Destination, E.164.
@@ -114,7 +115,6 @@ pub async fn create(
     mut req: CreateCall,
     simulated: bool,
 ) -> Result<Arc<CallSlot>, AppError> {
-    let cfg = &state.config;
     if state.lifecycle.is_draining() {
         return Err(AppError::new(
             ErrorCode::Unavailable,
@@ -134,7 +134,118 @@ pub async fn create(
             "`to` must be an E.164 number like +919876543210",
         ));
     }
-    if req.lead_name.trim().is_empty() || req.lead_name.chars().count() > 100 {
+    let ring_timeout = req.ring_timeout_secs.unwrap_or(DEFAULT_RING_TIMEOUT_SECS);
+    if !(10..=120).contains(&ring_timeout) {
+        return Err(AppError::bad_request(
+            "`ring_timeout_secs` must be between 10 and 120",
+        ));
+    }
+    // Money before the slow work (greeting audio, knowledge search).
+    let cap = super::billing::can_start_call(&state.db, tenant, super::billing::Kind::Ai).await?;
+    let call_id = CallId::new();
+    let ai = prepare_ai(
+        state,
+        tenant,
+        call_id,
+        &mut req,
+        cap,
+        Purpose::Dial { simulated },
+    )
+    .await?;
+    let max_duration = ai.max_duration;
+    sqlx::query(
+        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown, crm_call_id, crm_context_token, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8), $14, $15, $16)",
+    )
+    .bind(call_id.0)
+    .bind(tenant.0)
+    .bind(&req.to)
+    .bind(req.lead_name.trim())
+    .bind(&ai.system_prompt)
+    .bind(ai.kb_id.map(|k| k.0))
+    .bind(&ai.language)
+    .bind(&req.voice)
+    .bind(&ai.greeting_text)
+    .bind(max_duration as i32)
+    .bind(ai.agent_id)
+    .bind(sqlx::types::Json(&ai.fields))
+    .bind(ai.greeting_tts_inr)
+    .bind(req.crm.as_ref().map(|c| c.call_id))
+    .bind(req.crm.as_ref().map(|c| c.context_token.as_str()))
+    .bind(created_by)
+    .execute(&state.db)
+    .await?;
+
+    let slot = Arc::new(CallSlot {
+        id: call_id,
+        tenant,
+        kb_id: ai.kb_id,
+        plan: CallPlan::Ai(Box::new(ai.params)),
+        booking: ai.booking,
+        max_duration_secs: max_duration,
+        simulated,
+        created: Instant::now(),
+        plivo_uuid: Mutex::new(None),
+        request_uuid: Mutex::new(None),
+        prewarmed: tokio::sync::Mutex::new(None),
+        commands: Mutex::new(None),
+        streaming: std::sync::atomic::AtomicBool::new(false),
+    });
+    state.calls.insert(slot.clone());
+
+    if !simulated {
+        if let Err(e) = dial(state, &slot, &req.to, req.from.as_deref(), ring_timeout).await {
+            state.calls.remove(call_id);
+            sqlx::query("UPDATE calls SET status = 'failed', end_reason = $2, ended_at = now() WHERE id = $1")
+                .bind(call_id.0)
+                .bind(format!("dial_failed: {}", e.public_message()))
+                .execute(&state.db)
+                .await?;
+            return Err(e);
+        }
+    }
+    Ok(slot)
+}
+
+/// Why an AI agent is being prepared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// An outbound call (`simulated`: no Plivo leg).
+    Dial { simulated: bool },
+    /// An inbound call handed to the agent: no lead name, inbound greeting.
+    Inbound,
+}
+
+/// An AI agent ready to talk: pipeline parameters plus what is stored on
+/// the call row.
+pub(crate) struct AiCall {
+    pub params: CallParams,
+    pub kb_id: Option<KbId>,
+    pub booking: bool,
+    pub system_prompt: String,
+    pub language: String,
+    pub greeting_text: String,
+    pub max_duration: u32,
+    pub fields: Vec<LeadField>,
+    pub agent_id: Option<uuid::Uuid>,
+    pub greeting_tts_inr: f64,
+}
+
+/// Validates the request and prepares everything the AI agent needs:
+/// prompt, voice, greeting audio and knowledge. Shared by outbound calls
+/// and inbound calls handed to an agent. `cap` limits the duration (money
+/// left); inbound calls have no lead name yet.
+pub(crate) async fn prepare_ai(
+    state: &AppState,
+    tenant: TenantId,
+    call_id: CallId,
+    req: &mut CreateCall,
+    cap: Option<u32>,
+    purpose: Purpose,
+) -> Result<AiCall, AppError> {
+    let cfg = &state.config;
+    let inbound = purpose == Purpose::Inbound;
+    if !inbound && (req.lead_name.trim().is_empty() || req.lead_name.chars().count() > 100) {
         return Err(AppError::bad_request(
             "`lead_name` must be 1-100 characters",
         ));
@@ -150,7 +261,10 @@ pub async fn create(
             ));
         }
         req.knowledge_base_id = req.knowledge_base_id.or(a.kb_id.map(KbId));
-        req.greeting = req.greeting.take().or_else(|| a.greeting.clone());
+        // An agent's own greeting is for calls it places.
+        if !inbound {
+            req.greeting = req.greeting.take().or_else(|| a.greeting.clone());
+        }
         req.language = req.language.take().or_else(|| Some(a.language.clone()));
         req.voice = req.voice.take().or_else(|| a.voice.clone());
         req.booking = req.booking.or(Some(a.booking));
@@ -166,12 +280,6 @@ pub async fn create(
     if req.from.as_deref().is_some_and(|from| !is_e164(from)) {
         return Err(AppError::bad_request(
             "`from` must be an E.164 number like +918012345678",
-        ));
-    }
-    let ring_timeout = req.ring_timeout_secs.unwrap_or(DEFAULT_RING_TIMEOUT_SECS);
-    if !(10..=120).contains(&ring_timeout) {
-        return Err(AppError::bad_request(
-            "`ring_timeout_secs` must be between 10 and 120",
         ));
     }
     if req
@@ -267,7 +375,14 @@ pub async fn create(
         &state.assets.train,
         agent.as_ref().map_or("", |a| a.training_notes.as_str()),
     );
+    let inbound_note = if inbound {
+        "This person phoned the business; you did not call them. You do not know their name yet: \
+         ask for it when it helps."
+    } else {
+        ""
+    };
     let system_prompt = [
+        Some(inbound_note),
         persona.map(String::as_str),
         agent.as_ref().map(|a| a.prompt.as_str()),
         Some(req.system_prompt.trim()),
@@ -306,12 +421,10 @@ pub async fn create(
         ));
     }
     // A prepaid balance (or a credit limit) also caps how long the call may run.
-    let max_duration =
-        match super::billing::can_start_call(&state.db, tenant, super::billing::Kind::Ai).await? {
-            Some(affordable) => max_duration.min(affordable.max(10)),
-            None => max_duration,
-        };
-    if !simulated {
+    let max_duration = cap.map_or(max_duration, |c| max_duration.min(c.max(10)));
+    // Whether a real call can be placed now: after request errors, before
+    // any paid speech is made.
+    if let Purpose::Dial { simulated: false } = purpose {
         check_call_hours(&cfg.call_hours)?;
         if state.plivo.is_none() || cfg.plivo.from_number.is_none() {
             return Err(AppError::new(
@@ -369,14 +482,22 @@ pub async fn create(
         .clone()
         .filter(|g| !g.trim().is_empty())
         .unwrap_or_else(|| {
-            lines
-                .default_greeting
-                .replace("{name}", req.lead_name.trim())
+            if inbound {
+                let own = lines.inbound_greeting.trim();
+                if own.is_empty() {
+                    state.assets.lines("en-IN").inbound_greeting.clone()
+                } else {
+                    own.to_owned()
+                }
+            } else {
+                lines
+                    .default_greeting
+                    .replace("{name}", req.lead_name.trim())
+            }
         });
     // The fixed disclosure always comes first; the request cannot replace it.
     let greeting_text = format!("{} {}", lines.disclosure, greeting_body.trim());
 
-    let call_id = CallId::new();
     let kb_query: String = format!("{} {}", req.lead_name, system_prompt)
         .chars()
         .take(1000)
@@ -418,74 +539,41 @@ pub async fn create(
             .join("\n")
     });
 
-    sqlx::query(
-        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown, crm_call_id, crm_context_token, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8), $14, $15, $16)",
-    )
-    .bind(call_id.0)
-    .bind(tenant.0)
-    .bind(&req.to)
-    .bind(req.lead_name.trim())
-    .bind(&system_prompt)
-    .bind(req.knowledge_base_id.map(|k| k.0))
-    .bind(&language)
-    .bind(&req.voice)
-    .bind(&greeting_text)
-    .bind(max_duration as i32)
-    .bind(agent.as_ref().map(|a| a.id))
-    .bind(sqlx::types::Json(&fields))
-    .bind(greeting_tts_inr)
-    .bind(req.crm.as_ref().map(|c| c.call_id))
-    .bind(req.crm.as_ref().map(|c| c.context_token.as_str()))
-    .bind(created_by)
-    .execute(&state.db)
-    .await?;
-
-    let slot = Arc::new(CallSlot {
-        id: call_id,
-        tenant,
-        kb_id: req.knowledge_base_id,
-        params: CallParams {
-            call_id: call_id.to_string(),
-            lead_name: req.lead_name.trim().to_owned(),
-            system_prompt: system_prompt.clone(),
-            has_kb: req.knowledge_base_id.is_some() && state.kb.available(),
-            has_booking: booking,
-            today: match (&state.booking, booking) {
-                (Some(b), true) => b.calendar_line(chrono::Utc::now()),
-                // Without booking the agent still needs dates for "next Saturday".
-                _ => super::booking::date_line(
-                    chrono::Utc::now()
-                        .with_timezone(&chrono_tz::Asia::Kolkata)
-                        .date_naive(),
-                    14,
-                ),
-            },
-            kb_context,
-            fixed_language,
-            initial_language,
-            voice_override: req.voice.clone(),
-            tts_model: req.tts_model.clone(),
-            llm_primary: req.llm_model.as_ref().map(|m| providers::llm::LlmEndpoint {
-                url: cfg.llm.url_for(m),
-                model: m.clone(),
-            }),
-            greeting_text,
-            disclosure_text: lines.disclosure.clone(),
-            disclosure_audio,
-            greeting_audio,
-            max_duration: Duration::from_secs(u64::from(max_duration)),
+    let params = CallParams {
+        call_id: call_id.to_string(),
+        lead_name: if inbound && req.lead_name.trim().is_empty() {
+            "the caller".to_owned()
+        } else {
+            req.lead_name.trim().to_owned()
         },
-        max_duration_secs: max_duration,
-        simulated,
-        created: Instant::now(),
-        plivo_uuid: Mutex::new(None),
-        request_uuid: Mutex::new(None),
-        prewarmed: tokio::sync::Mutex::new(None),
-        commands: Mutex::new(None),
-        streaming: std::sync::atomic::AtomicBool::new(false),
-    });
-    state.calls.insert(slot.clone());
+        system_prompt: system_prompt.clone(),
+        has_kb: req.knowledge_base_id.is_some() && state.kb.available(),
+        has_booking: booking,
+        today: match (&state.booking, booking) {
+            (Some(b), true) => b.calendar_line(chrono::Utc::now()),
+            // Without booking the agent still needs dates for "next Saturday".
+            _ => super::booking::date_line(
+                chrono::Utc::now()
+                    .with_timezone(&chrono_tz::Asia::Kolkata)
+                    .date_naive(),
+                14,
+            ),
+        },
+        kb_context,
+        fixed_language,
+        initial_language,
+        voice_override: req.voice.clone(),
+        tts_model: req.tts_model.clone(),
+        llm_primary: req.llm_model.as_ref().map(|m| providers::llm::LlmEndpoint {
+            url: cfg.llm.url_for(m),
+            model: m.clone(),
+        }),
+        greeting_text: greeting_text.clone(),
+        disclosure_text: lines.disclosure.clone(),
+        disclosure_audio,
+        greeting_audio,
+        max_duration: Duration::from_secs(u64::from(max_duration)),
+    };
 
     // Cache this call's fixed lines and common phrases in the background
     // (only missing audio is synthesized, once, then stored). Other
@@ -503,23 +591,27 @@ pub async fn create(
         }
     }
 
-    if !simulated {
-        if let Err(e) = dial(state, &slot, &req.to, req.from.as_deref(), ring_timeout).await {
-            state.calls.remove(call_id);
-            sqlx::query("UPDATE calls SET status = 'failed', end_reason = $2, ended_at = now() WHERE id = $1")
-                .bind(call_id.0)
-                .bind(format!("dial_failed: {}", e.public_message()))
-                .execute(&state.db)
-                .await?;
-            return Err(e);
-        }
-    }
-    Ok(slot)
+    Ok(AiCall {
+        params,
+        kb_id: req.knowledge_base_id,
+        booking,
+        system_prompt,
+        language,
+        greeting_text,
+        max_duration,
+        fields,
+        agent_id: agent.as_ref().map(|a| a.id),
+        greeting_tts_inr,
+    })
 }
 
 /// Refuses a call when the organisation already has `max` calls in
 /// flight (0 = no cap of its own).
-fn check_concurrency(state: &AppState, tenant: TenantId, max: i32) -> Result<(), AppError> {
+pub(crate) fn check_concurrency(
+    state: &AppState,
+    tenant: TenantId,
+    max: i32,
+) -> Result<(), AppError> {
     let Ok(max) = usize::try_from(max) else {
         return Ok(());
     };
@@ -586,19 +678,22 @@ pub async fn prewarm(state: AppState, slot: Arc<CallSlot>) {
     if slot.streaming.load(Ordering::Relaxed) {
         return;
     }
+    let CallPlan::Ai(params) = &slot.plan else {
+        return; // inbound calls are answered at once; nothing rings
+    };
     let started = Instant::now();
     let p = &state.providers;
     let mut voice = state.assets.voices.resolve(
-        &slot.params.initial_language,
+        &params.initial_language,
         &state.config.sarvam.tts_model,
-        slot.params.voice_override.as_deref(),
+        params.voice_override.as_deref(),
     );
-    if let Some(model) = &slot.params.tts_model {
+    if let Some(model) = &params.tts_model {
         voice.model = model.clone();
     }
     let (stt, tts_a, tts_b, _) = tokio::join!(
         p.stt.open(SttOptions {
-            language: slot.params.fixed_language.clone()
+            language: params.fixed_language.clone()
         }),
         p.tts.open(&voice),
         p.tts.open(&voice),
@@ -691,6 +786,10 @@ fn line_texts(state: &AppState, language: &str) -> Vec<String> {
         l.send_on_whatsapp,
         l.budget_closing,
         l.max_duration_closing,
+        l.inbound_greeting,
+        l.unavailable,
+        l.voicemail_prompt,
+        l.invalid_key,
     ];
     texts.extend(l.checking);
     texts.extend(l.phrases);
@@ -824,17 +923,65 @@ pub async fn run_media(state: AppState, slot: Arc<CallSlot>, socket: WebSocket) 
         return;
     }
     let _guard = state.lifecycle.call_started();
-    let Some(vad) = state.vad.clone() else {
-        return;
-    };
-    let prewarmed = slot.prewarmed.lock().await.take().unwrap_or_default();
-    let (media_tx, media_rx) = mpsc::channel::<MediaIn>(512);
-    let (out_tx, mut out_rx) = mpsc::channel::<MediaOut>(512);
-    let (cmd_tx, cmd_rx) = mpsc::channel(4);
+    let (media, reader, writer) = attach(&state, &slot, socket);
+    match &slot.plan {
+        CallPlan::Ai(params) => {
+            let prewarmed = slot.prewarmed.lock().await.take().unwrap_or_default();
+            let outcome = run_ai(
+                &state,
+                &slot,
+                (**params).clone(),
+                AiExtras {
+                    kb: slot.kb_id,
+                    booking: slot.booking,
+                },
+                prewarmed,
+                media,
+            )
+            .await;
+            detach(&slot, reader, writer).await;
+            postcall::finalize(&state, &slot, outcome).await;
+        }
+        CallPlan::Inbound(plan) => {
+            let plan = plan.clone();
+            super::inbound::run(&state, &slot, plan, media).await;
+            detach(&slot, reader, writer).await;
+        }
+    }
+}
+
+/// Stops the socket tasks once the call's sessions are done.
+async fn detach(
+    slot: &CallSlot,
+    reader: tokio::task::JoinHandle<()>,
+    writer: tokio::task::JoinHandle<()>,
+) {
+    reader.abort();
+    if tokio::time::timeout(Duration::from_secs(1), writer)
+        .await
+        .is_err()
+    {
+        tracing::debug!(call = %slot.id, "writer did not finish in time");
+    }
     *slot
         .commands
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cmd_tx);
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// Connects the Plivo WebSocket to channels: what the caller sends comes
+/// out of `Media::rx`, what we send to `Media::tx` goes to the caller.
+fn attach(
+    state: &AppState,
+    slot: &Arc<CallSlot>,
+    socket: WebSocket,
+) -> (
+    super::ivr::Media,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (media_tx, media_rx) = mpsc::channel::<MediaIn>(512);
+    let (out_tx, mut out_rx) = mpsc::channel::<MediaOut>(512);
     let (stream_id_tx, stream_id_rx) = watch::channel::<Option<String>>(None);
     let (mut sink, mut stream) = socket.split();
 
@@ -925,6 +1072,47 @@ pub async fn run_media(state: AppState, slot: Arc<CallSlot>, socket: WebSocket) 
         }
     });
 
+    (
+        super::ivr::Media {
+            rx: media_rx,
+            tx: out_tx,
+        },
+        reader,
+        writer,
+    )
+}
+
+/// What the AI agent's tools need besides the pipeline parameters.
+pub(crate) struct AiExtras {
+    /// Knowledge base to search.
+    pub kb: Option<KbId>,
+    /// Appointment booking on.
+    pub booking: bool,
+}
+
+/// Runs the AI agent on the call's stream until the call ends. The
+/// pipeline waits for `MediaIn::Start`, which the stream sends first; a
+/// session that took over mid-call (inbound) sends one itself.
+pub(crate) async fn run_ai(
+    state: &AppState,
+    slot: &Arc<CallSlot>,
+    params: CallParams,
+    extras: AiExtras,
+    prewarmed: Prewarmed,
+    media: super::ivr::Media,
+) -> pipeline::CallOutcome {
+    let Some(vad) = state.vad.clone() else {
+        tracing::error!(call = %slot.id, "VAD model missing; cannot run the AI agent");
+        return pipeline::CallOutcome {
+            end_reason: "internal_error".to_owned(),
+            ..Default::default()
+        };
+    };
+    let (cmd_tx, cmd_rx) = mpsc::channel(4);
+    *slot
+        .commands
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cmd_tx);
     let deps = Deps {
         stt: state.providers.stt.clone(),
         tts: state.providers.tts.clone(),
@@ -937,8 +1125,8 @@ pub async fn run_media(state: AppState, slot: Arc<CallSlot>, socket: WebSocket) 
         state: state.clone(),
         tenant: slot.tenant,
         call: slot.id,
-        kb: slot.kb_id,
-        booking: if slot.params.has_booking {
+        kb: extras.kb,
+        booking: if extras.booking {
             state.booking.clone()
         } else {
             None
@@ -951,18 +1139,18 @@ pub async fn run_media(state: AppState, slot: Arc<CallSlot>, socket: WebSocket) 
     // Its own task, so a bug in the pipeline ends only this call, and the
     // phone line is still hung up and the call still saved.
     let pipeline_task = tokio::spawn(pipeline::run_call(
-        slot.params.clone(),
+        params,
         state.pipeline.clone(),
         deps,
         tools,
         control.clone(),
         prewarmed,
-        media_rx,
-        out_tx,
+        media.rx,
+        media.tx,
         cmd_rx,
         state.lifecycle.shutdown_token(),
     ));
-    let outcome = match pipeline_task.await {
+    match pipeline_task.await {
         Ok(outcome) => outcome,
         Err(e) => {
             tracing::error!(call = %slot.id, error = %e, "call pipeline crashed; hanging up");
@@ -972,20 +1160,17 @@ pub async fn run_media(state: AppState, slot: Arc<CallSlot>, socket: WebSocket) 
                 ..Default::default()
             }
         }
-    };
-
-    reader.abort();
-    if tokio::time::timeout(Duration::from_secs(1), writer)
-        .await
-        .is_err()
-    {
-        tracing::debug!(call = %slot.id, "writer did not finish in time");
     }
-    *slot
-        .commands
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    postcall::finalize(&state, &slot, outcome).await;
+}
+
+/// Hangs up the phone side of a call (no-op for simulated calls).
+pub(crate) async fn hangup_line(state: &AppState, slot: &Arc<CallSlot>) {
+    PlivoControl {
+        state: state.clone(),
+        slot: slot.clone(),
+    }
+    .hangup()
+    .await;
 }
 
 /// The media WebSocket URL Plivo connects to (token included).

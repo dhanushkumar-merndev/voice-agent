@@ -14,3 +14,9 @@ max_duration_closing = "अब कॉल समाप्त करने का 
 
 # Common reply openers, cached as audio so replies starting with one play instantly.
 phrases = ["जी।", "ठीक है।", "बिल्कुल।", "अच्छा।", "धन्यवाद।", "जी हाँ।", "बहुत बढ़िया।", "नमस्ते।", "बहुत अच्छा सवाल है।"]
+
+# Inbound calls and the IVR.
+inbound_greeting = "नमस्ते, बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
+unavailable = "माफ़ कीजिए, अभी कोई आपकी कॉल नहीं ले पा रहा है। कृपया थोड़ी देर बाद फिर कॉल करें।"
+voicemail_prompt = "कृपया बीप के बाद अपना संदेश छोड़ें। खत्म होने पर हैश दबाएँ या फ़ोन रख दें।"
+invalid_key = "माफ़ कीजिए, यह विकल्प नहीं है।"

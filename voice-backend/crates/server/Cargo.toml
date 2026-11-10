@@ -57,6 +57,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 testcontainers.workspace = true
+tokio-tungstenite.workspace = true
 uuid.workspace = true
 
 [lints]

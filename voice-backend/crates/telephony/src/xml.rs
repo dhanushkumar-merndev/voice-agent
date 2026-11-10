@@ -31,6 +31,13 @@ pub fn hangup() -> String {
     r#"<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>"#.to_owned()
 }
 
+/// Rejects an inbound call without answering it (the caller hears busy
+/// and nothing is billed).
+pub fn reject() -> String {
+    r#"<?xml version="1.0" encoding="UTF-8"?><Response><Hangup reason="busy"/></Response>"#
+        .to_owned()
+}
+
 /// Escapes text for XML attribute and element content.
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

@@ -226,6 +226,10 @@ static EMPTY_LINES: FixedLines = FixedLines {
     budget_closing: String::new(),
     max_duration_closing: String::new(),
     phrases: Vec::new(),
+    inbound_greeting: String::new(),
+    unavailable: String::new(),
+    voicemail_prompt: String::new(),
+    invalid_key: String::new(),
 };
 
 /// Fixed lines spoken by the agent outside the LLM. All are cached as audio.
@@ -265,6 +269,18 @@ pub struct FixedLines {
     /// cached as audio, so a reply that starts with one plays instantly.
     #[serde(default)]
     pub phrases: Vec<String>,
+    /// The agent's first words on a call it answers (after the disclosure).
+    #[serde(default)]
+    pub inbound_greeting: String,
+    /// Said before hanging up when nobody can take an inbound call.
+    #[serde(default)]
+    pub unavailable: String,
+    /// Asks the caller to leave a message (a tone follows).
+    #[serde(default)]
+    pub voicemail_prompt: String,
+    /// Said when the caller presses a key the menu does not use.
+    #[serde(default)]
+    pub invalid_key: String,
 }
 
 /// Reads a string or a list of strings as a list.

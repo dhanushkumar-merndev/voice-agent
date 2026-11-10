@@ -454,13 +454,33 @@ pub async fn can_start_call(
 
 /// What a finished call was handled by, and for how long. Until IVR and
 /// staff calls exist every call is the AI agent for its whole talk time.
-fn stretches(answered: bool, duration_secs: Option<i32>) -> Vec<(Kind, i64)> {
-    let secs = if answered {
-        i64::from(duration_secs.unwrap_or(0).max(0))
+fn stretches(
+    answered: bool,
+    duration_secs: Option<i32>,
+    handled_by: Option<&str>,
+    ivr_secs: Option<i32>,
+) -> Vec<(Kind, i64)> {
+    if !answered {
+        return vec![(Kind::Ai, 0)];
+    }
+    let total = i64::from(duration_secs.unwrap_or(0).max(0));
+    let menu = i64::from(ivr_secs.unwrap_or(0).max(0)).min(total);
+    match handled_by {
+        // Menus, messages and voicemail only.
+        Some("ivr") => vec![(Kind::Ivr, total)],
+        Some("staff") => with_menu(menu, Kind::Staff, total - menu),
+        // AI (NULL = calls placed before inbound calls existed).
+        _ => with_menu(menu, Kind::Ai, total - menu),
+    }
+}
+
+/// The menu part (if any) and the rest of the call.
+fn with_menu(menu: i64, kind: Kind, rest: i64) -> Vec<(Kind, i64)> {
+    if menu > 0 {
+        vec![(Kind::Ivr, menu), (kind, rest)]
     } else {
-        0
-    };
-    vec![(Kind::Ai, secs)]
+        vec![(kind, rest)]
+    }
 }
 
 /// Charges a finished call once. Safe to call from every place a call can
@@ -482,6 +502,8 @@ type ChargeRow = (
     Option<DateTime<Utc>>,
     Option<i32>,
     Option<i64>,
+    Option<String>,
+    Option<i32>,
 );
 
 /// Charges the call if it has ended and is not charged yet; returns the
@@ -489,13 +511,13 @@ type ChargeRow = (
 pub async fn try_charge_call(db: &PgPool, call: CallId) -> Result<Option<i64>, AppError> {
     let mut tx = db.begin().await?;
     let row: Option<ChargeRow> = sqlx::query_as(
-        "SELECT tenant_id, answered_at, ended_at, duration_secs, charge_paise \
+        "SELECT tenant_id, answered_at, ended_at, duration_secs, charge_paise, handled_by, ivr_secs \
          FROM calls WHERE id = $1 FOR UPDATE",
     )
     .bind(call.0)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((tenant, answered_at, ended_at, duration, charged)) = row else {
+    let Some((tenant, answered_at, ended_at, duration, charged, handled_by, ivr_secs)) = row else {
         return Ok(None);
     };
     if charged.is_some() || ended_at.is_none() {
@@ -510,7 +532,15 @@ pub async fn try_charge_call(db: &PgPool, call: CallId) -> Result<Option<i64>, A
     .fetch_one(&mut *tx)
     .await?;
     let acct = Account::from_row(acct, &default);
-    let charge = price(&acct.rates, &stretches(answered_at.is_some(), duration));
+    let charge = price(
+        &acct.rates,
+        &stretches(
+            answered_at.is_some(),
+            duration,
+            handled_by.as_deref(),
+            ivr_secs,
+        ),
+    );
     sqlx::query("UPDATE calls SET charge_paise = $2, charge_breakdown = $3 WHERE id = $1")
         .bind(call.0)
         .bind(charge.total_paise)
@@ -606,6 +636,92 @@ pub async fn credit(
     Ok(balance)
 }
 
+/// The current month in India time, `YYYY-MM`.
+pub fn this_month() -> String {
+    Utc::now()
+        .with_timezone(&chrono_tz::Asia::Kolkata)
+        .format("%Y-%m")
+        .to_string()
+}
+
+/// Charges this month's rent for one number of an organisation, once
+/// (the ledger's period key makes repeats no-ops). Returns the amount
+/// charged, or `None` if already charged. The platform's own (default)
+/// organisation pays no rent.
+pub async fn charge_rental(
+    db: &PgPool,
+    tenant: TenantId,
+    number: &str,
+) -> Result<Option<i64>, AppError> {
+    if tenant == common::ids::DEFAULT_TENANT {
+        return Ok(None);
+    }
+    let month = this_month();
+    let period = format!("{month}:{number}");
+    let mut tx = db.begin().await?;
+    let default = default_rates(&mut *tx).await?;
+    let acct: AccountRow = sqlx::query_as(
+        "SELECT billing_mode, status, balance_paise, credit_limit_paise, low_balance_paise, rates \
+         FROM tenants WHERE id = $1 FOR UPDATE",
+    )
+    .bind(tenant.0)
+    .fetch_one(&mut *tx)
+    .await?;
+    let done: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM billing_ledger WHERE tenant_id = $1 AND kind = 'number_rental' AND period = $2",
+    )
+    .bind(tenant.0)
+    .bind(&period)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if done.is_some() {
+        return Ok(None);
+    }
+    let rates = Account::from_row(acct, &default).rates;
+    let rent = (rates.number_rental_per_month * 100.0).round() as i64;
+    let amount = rent + (rent as f64 * rates.gst_percent / 100.0).round() as i64;
+    if amount <= 0 {
+        return Ok(None);
+    }
+    let note = format!(
+        "Number {number}, {month} (incl. {}% GST)",
+        rates.gst_percent
+    );
+    post(
+        &mut tx,
+        tenant,
+        "number_rental",
+        -amount,
+        None,
+        &note,
+        Some(&period),
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    tracing::info!(%tenant, %number, charge = %rupees(amount), "number rent charged");
+    Ok(Some(amount))
+}
+
+/// Charges this month's rent for every assigned number not charged yet.
+/// Run by housekeeping, so rent starts on the 1st (India time).
+pub async fn charge_rentals(state: &AppState) {
+    let rows: Result<Vec<(Uuid, String)>, _> =
+        sqlx::query_as("SELECT tenant_id, number FROM phone_numbers WHERE tenant_id IS NOT NULL")
+            .fetch_all(&state.db)
+            .await;
+    match rows {
+        Ok(rows) => {
+            for (tenant, number) in rows {
+                if let Err(e) = charge_rental(&state.db, TenantId(tenant), &number).await {
+                    tracing::warn!(%number, error = %e, "could not charge number rent");
+                }
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "could not list numbers for rent"),
+    }
+}
+
 /// Charges ended calls that were never charged (a lost webhook, a restart
 /// mid-call). Run by housekeeping.
 pub async fn charge_missed(state: &AppState) {
@@ -631,12 +747,7 @@ pub fn month_bounds(
     month: Option<&str>,
 ) -> Result<(chrono::NaiveDate, chrono::NaiveDate), AppError> {
     use chrono::{Datelike, NaiveDate};
-    let month = month.map(str::to_owned).unwrap_or_else(|| {
-        Utc::now()
-            .with_timezone(&chrono_tz::Asia::Kolkata)
-            .format("%Y-%m")
-            .to_string()
-    });
+    let month = month.map(str::to_owned).unwrap_or_else(this_month);
     let first = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")
         .map_err(|_| AppError::bad_request("month must be YYYY-MM"))?;
     let next = if first.month() == 12 {

@@ -83,7 +83,7 @@ check(r.status === 200 && r.json?.platform === true && Array.isArray(r.json?.org
 const signedIn = cookie;
 
 // --- pages ---------------------------------------------------------------------
-for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge", "/team", "/settings/api", "/admin/orgs", "/billing", "/admin/billing"]) {
+for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge", "/team", "/settings/api", "/admin/orgs", "/billing", "/admin/billing", "/ivr", "/numbers", "/admin/numbers"]) {
   r = await req("GET", p);
   check(r.status === 200, `page ${p} renders`, String(r.status));
 }
@@ -231,6 +231,37 @@ r = await req("GET", "/api/v1/admin/billing/overview");
 check(r.status === 200 && Array.isArray(r.json?.orgs) && typeof r.json?.totals?.margin_excl_gst === "number", "platform billing overview with margins");
 r = await req("GET", "/api/v1/me");
 check(typeof r.json?.billing?.mode === "string", "me includes the billing state");
+
+// --- numbers and IVR menus -----------------------------------------------------------
+r = await req("POST", "/api/v1/ivr-menus", {
+  body: { name: "e2e menu", prompt: "Press 1 to hear our hours.", options: [{ digit: "1", label: "Hours", action: { type: "message", text: "Nine to five." } }] },
+});
+check(r.status === 201 && r.json.options.length === 1, "IVR menu created", r.text);
+const menu = r.json.id;
+r = await req("POST", "/api/v1/ivr-menus", { body: { name: "bad", prompt: "x", options: [{ digit: "12", label: "x", action: { type: "hangup" } }] } });
+check(r.status === 400, "an IVR menu with a bad key is refused");
+r = await req("POST", "/api/v1/ivr-menus/preview", { body: { text: "Welcome" } });
+check(r.status === 200 && r.headers.get("content-type") === "audio/wav", "IVR prompt preview returns audio", String(r.status));
+r = await req("GET", "/api/v1/me");
+const orgId = r.json.org.id;
+const testNumber = "+919999000111";
+r = await req("POST", "/api/v1/admin/numbers", { body: { number: testNumber, label: "e2e", org_id: orgId } });
+check(r.status === 201 && r.json.org_id === orgId, "platform admin adds and assigns a number", r.text);
+const numberId = r.json.id;
+r = await req("GET", "/api/v1/admin/numbers");
+check(r.status === 200 && r.json.answer_url.endsWith("/plivo/inbound"), "admin numbers list shows the inbound URLs");
+r = await req("PUT", `/api/v1/numbers/${numberId}`, { body: { route: { type: "menu", id: menu } } });
+check(r.status === 200 && r.json.route?.id === menu, "organisation routes its number to the menu", r.text);
+r = await req("PUT", `/api/v1/numbers/${numberId}`, { body: { route: { type: "menu", id: "00000000-0000-7000-8000-000000000000" } } });
+check(r.status === 400, "a route to an unknown menu is refused");
+r = await req("DELETE", `/api/v1/ivr-menus/${menu}`);
+check(r.status === 409, "a menu in use cannot be deleted");
+r = await req("GET", "/api/v1/calls?direction=inbound&limit=5");
+check(r.status === 200 && r.json.calls.every((c) => c.direction === "inbound"), "calls filter by direction");
+r = await req("DELETE", `/api/v1/admin/numbers/${numberId}`);
+check(r.status === 204, "number removed");
+r = await req("DELETE", `/api/v1/ivr-menus/${menu}`);
+check(r.status === 204, "menu deleted");
 
 r = await req("POST", "/api/auth/logout");
 check(r.status === 200, "sign out");

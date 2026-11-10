@@ -57,11 +57,13 @@ async fn month_usage(
     .bind(next)
     .fetch_all(&state.db)
     .await?;
-    let (calls, gst, charged, credited): (i64, i64, i64, i64) = sqlx::query_as(&format!(
+    let (calls, gst, charged, credited, rent_n, rent): (i64, i64, i64, i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT count(*) FILTER (WHERE b.kind = 'call'), \
            COALESCE(sum((c.charge_breakdown->>'gst_paise')::int8), 0)::int8, \
            COALESCE(sum(-b.amount_paise) FILTER (WHERE b.kind IN ('call', 'number_rental')), 0)::int8, \
-           COALESCE(sum(b.amount_paise) FILTER (WHERE b.kind IN ('topup', 'adjustment')), 0)::int8 \
+           COALESCE(sum(b.amount_paise) FILTER (WHERE b.kind IN ('topup', 'adjustment')), 0)::int8, \
+           count(*) FILTER (WHERE b.kind = 'number_rental'), \
+           COALESCE(sum(-b.amount_paise) FILTER (WHERE b.kind = 'number_rental'), 0)::int8 \
          FROM billing_ledger b LEFT JOIN calls c ON c.id = b.call_id WHERE b.tenant_id = $1 AND {MONTH}"
     ))
     .bind(tenant.0)
@@ -80,6 +82,8 @@ async fn month_usage(
             "billed_minutes": (*billed as f64 / 60.0 * 10.0).round() / 10.0,
             "amount": inr(*amount),
         })).collect::<Vec<_>>(),
+        "numbers": rent_n,
+        "number_rental": inr(rent),
         "gst": inr(gst),
         "total": inr(charged),
         "credited": inr(credited),

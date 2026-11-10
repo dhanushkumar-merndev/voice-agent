@@ -26,7 +26,7 @@ const API_TIMEOUT: Duration = Duration::from_secs(45);
 use crate::{
     error::ApiError,
     middleware::{authenticate, track_http},
-    routes::{admin, agents, api_keys, auth, billing, calls, health, kb, plivo, stats, users},
+    routes::{admin, agents, api_keys, auth, billing, calls, health, ivr, kb, plivo, stats, users},
     state::AppState,
 };
 
@@ -70,6 +70,28 @@ pub fn build_router(state: AppState) -> Router {
             get(billing::get_rates).put(billing::put_rates),
         )
         .route("/v1/admin/billing/overview", get(billing::overview))
+        .route(
+            "/v1/admin/numbers",
+            get(ivr::admin_list_numbers).post(ivr::admin_add_number),
+        )
+        .route(
+            "/v1/admin/numbers/{id}",
+            put(ivr::admin_update_number).delete(ivr::admin_delete_number),
+        )
+        .route(
+            "/v1/admin/numbers/{id}/connect",
+            post(ivr::admin_connect_number),
+        )
+        .route("/v1/numbers", get(ivr::list_numbers))
+        .route("/v1/numbers/{id}", put(ivr::update_number))
+        .route("/v1/ivr-menus", get(ivr::list_menus).post(ivr::create_menu))
+        .route("/v1/ivr-menus/preview", post(ivr::preview))
+        .route(
+            "/v1/ivr-menus/{id}",
+            get(ivr::get_menu)
+                .put(ivr::update_menu)
+                .delete(ivr::delete_menu),
+        )
         .route("/v1/billing", get(billing::summary))
         .route("/v1/billing/ledger", get(billing::ledger))
         .route("/v1/billing/statement.csv", get(billing::statement))
@@ -138,6 +160,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/plivo/answer/{id}", post(plivo::answer))
         .route("/plivo/ring/{id}", post(plivo::ring))
         .route("/plivo/hangup/{id}", post(plivo::hangup))
+        .route("/plivo/inbound", post(plivo::inbound))
+        .route("/plivo/inbound-hangup", post(plivo::inbound_hangup))
         .route("/plivo/recording/{id}", post(plivo::recording))
         .route("/plivo/stream-status/{id}", post(plivo::stream_status))
         .route("/plivo/stream/{id}", get(plivo::stream));

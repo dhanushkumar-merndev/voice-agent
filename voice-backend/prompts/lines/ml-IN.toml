@@ -14,3 +14,9 @@ max_duration_closing = "ഇപ്പോൾ കോൾ അവസാനിപ്പ
 
 # Common reply openers, cached as audio so replies starting with one play instantly.
 phrases = ["ശരി.", "മനസ്സിലായി.", "നന്ദി.", "അതെ.", "നല്ലത്.", "തീർച്ചയായും.", "നമസ്കാരം."]
+
+# Inbound calls and the IVR.
+inbound_greeting = "നമസ്കാരം, ഞാൻ നിങ്ങളെ എങ്ങനെ സഹായിക്കണം?"
+unavailable = "ക്ഷമിക്കണം, ഇപ്പോൾ ആർക്കും നിങ്ങളുടെ കോൾ എടുക്കാൻ കഴിയുന്നില്ല. കുറച്ചു കഴിഞ്ഞ് വീണ്ടും വിളിക്കൂ."
+voicemail_prompt = "ബീപ്പിന് ശേഷം നിങ്ങളുടെ സന്ദേശം പറയൂ. കഴിഞ്ഞാൽ ഹാഷ് അമർത്തുക അല്ലെങ്കിൽ കോൾ കട്ട് ചെയ്യുക."
+invalid_key = "ക്ഷമിക്കണം, അത് ശരിയായ ഓപ്ഷൻ അല്ല."

@@ -11,7 +11,12 @@ use axum::{
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use common::{ids::CallId, AppError, ErrorCode};
+use std::{
+    sync::{atomic::AtomicBool, Arc, Mutex},
+    time::Instant,
+};
+
+use common::{ids::CallId, mask::mask_phone, AppError, ErrorCode};
 use serde::Deserialize;
 use serde_json::Value;
 use subtle::ConstantTimeEq;
@@ -19,7 +24,11 @@ use telephony::{signature, xml};
 
 use crate::{
     error::{ApiError, ApiResult},
-    services::{billing, calls, crm, postcall, util::stream_token},
+    services::{
+        auth, billing, calls, crm, inbound, ivr, postcall,
+        registry::{CallPlan, CallSlot, InboundPlan},
+        util::stream_token,
+    },
     state::AppState,
 };
 
@@ -152,6 +161,39 @@ pub async fn hangup(
     body: Bytes,
 ) -> ApiResult<StatusCode> {
     let form = verify(&state, &uri, &headers, &body)?;
+    call_ended(&state, id, &form).await?;
+    Ok(StatusCode::OK)
+}
+
+/// `POST /plivo/inbound-hangup`: an inbound call ended (Plivo application
+/// hangup URL; the call is found by its CallUUID).
+pub async fn inbound_hangup(
+    State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let form = verify(&state, &uri, &headers, &body)?;
+    let Some(uuid) = form.get("CallUUID") else {
+        return Ok(StatusCode::OK);
+    };
+    let row: Option<(uuid::Uuid,)> =
+        sqlx::query_as("SELECT id FROM calls WHERE plivo_call_uuid = $1 AND direction = 'inbound'")
+            .bind(uuid)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(AppError::from)?;
+    match row {
+        Some((id,)) => call_ended(&state, CallId(id), &form).await?,
+        // Rejected before a call row existed.
+        None => tracing::debug!("hangup for an inbound call we did not take"),
+    }
+    Ok(StatusCode::OK)
+}
+
+/// Stores Plivo's final status and duration, charges the call and fetches
+/// the phone cost and recording.
+async fn call_ended(state: &AppState, id: CallId, form: &Form) -> Result<(), AppError> {
     let status = final_status(form.get("CallStatus"));
     let duration: Option<i32> = form.get("Duration").and_then(|d| d.parse().ok());
     let reason = form
@@ -169,8 +211,7 @@ pub async fn hangup(
     .bind(reason)
     .bind(form.get("CallUUID"))
     .execute(&state.db)
-    .await
-    .map_err(AppError::from)?;
+    .await?;
     // Plivo's duration is what it bills, so charge from it when it arrives first.
     billing::charge_call(&state.db, id).await;
     // Unanswered calls never stream: drop the slot (and any prewarmed sockets).
@@ -181,7 +222,7 @@ pub async fn hangup(
     if !streaming {
         state.calls.remove(id);
         // A streamed call reports through `postcall` once it is transcribed.
-        crm::call_ended(&state, id, status, duration);
+        crm::call_ended(state, id, status, duration);
     }
     if let Some(uuid) = form.get("CallUUID") {
         tokio::spawn(postcall::fetch_telephony_cost(
@@ -198,7 +239,132 @@ pub async fn hangup(
         }
     }
     tracing::info!(call = %id, %status, reason = ?reason, "call ended (plivo)");
-    Ok(StatusCode::OK)
+    Ok(())
+}
+
+/// Plivo sends numbers without `+` (`918012345678`).
+fn e164(raw: &str) -> String {
+    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+    format!("+{digits}")
+}
+
+/// Longest inbound call.
+const INBOUND_MAX_SECS: u32 = 1800;
+
+/// `POST /plivo/inbound`: someone called one of the organisations' numbers
+/// (Plivo application answer URL). Takes the call onto the media stream,
+/// where the number's route runs; refused calls are rejected unanswered so
+/// nobody is charged.
+pub async fn inbound(
+    State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let form = verify(&state, &uri, &headers, &body)?;
+    let (Some(to), Some(uuid)) = (form.get("To"), form.get("CallUUID")) else {
+        return Ok(xml_response(xml::reject()));
+    };
+    let number = e164(to);
+    let caller = form.get("From").map(e164).unwrap_or_default();
+    match take_inbound(&state, &number, &caller, uuid).await {
+        Ok(id) => {
+            let ws = calls::stream_url(&state, id);
+            let status_cb = format!("{}/plivo/stream-status/{id}", state.config.public_base_url);
+            Ok(xml_response(xml::stream_answer(
+                &ws,
+                &status_cb,
+                INBOUND_MAX_SECS + 120,
+            )))
+        }
+        Err(why) => {
+            tracing::info!(number = %number, caller = %mask_phone(&caller), %why, "inbound call rejected");
+            Ok(xml_response(xml::reject()))
+        }
+    }
+}
+
+/// Checks the call may be taken, stores it and registers its session.
+/// `Err` says why not (logged; the caller hears busy).
+async fn take_inbound(
+    state: &AppState,
+    number: &str,
+    caller: &str,
+    uuid: &str,
+) -> Result<CallId, String> {
+    if state.lifecycle.is_draining() {
+        return Err("server is shutting down".into());
+    }
+    let (tenant, route) = inbound::number_route(state, number)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("number is not assigned to an organisation")?;
+    let route = route.ok_or("number has no route")?;
+    let org = auth::org_info(state, tenant)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (feature, kind) = match &route {
+        ivr::Action::Agent { .. } => ("ai", billing::Kind::Ai),
+        ivr::Action::Team { .. } => ("staff_calling", billing::Kind::Staff),
+        _ => ("ivr", billing::Kind::Ivr),
+    };
+    if !org.has(feature) {
+        return Err(format!("feature `{feature}` is off for the organisation"));
+    }
+    calls::check_concurrency(state, tenant, org.max_concurrent_calls).map_err(|e| e.to_string())?;
+    let cap = billing::can_start_call(&state.db, tenant, kind)
+        .await
+        .map_err(|e| e.to_string())?;
+    let max = cap.map_or(INBOUND_MAX_SECS, |c| c.clamp(10, INBOUND_MAX_SECS));
+
+    let id = CallId::new();
+    sqlx::query(
+        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, language, max_duration_secs, \
+           status, plivo_call_uuid, started_at, answered_at, direction, business_number, handled_by) \
+         VALUES ($1, $2, $3, '', '', 'auto', $4, 'in_progress', $5, now(), now(), 'inbound', $6, \
+           CASE WHEN $7 THEN 'ai' ELSE 'ivr' END)",
+    )
+    .bind(id.0)
+    .bind(tenant.0)
+    .bind(caller)
+    .bind(max as i32)
+    .bind(uuid)
+    .bind(number)
+    .bind(matches!(route, ivr::Action::Agent { .. }))
+    .execute(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let slot = Arc::new(CallSlot {
+        id,
+        tenant,
+        kb_id: None,
+        plan: CallPlan::Inbound(InboundPlan {
+            business_number: number.to_owned(),
+            caller: caller.to_owned(),
+            route,
+        }),
+        booking: false,
+        max_duration_secs: max,
+        simulated: false,
+        created: Instant::now(),
+        plivo_uuid: Mutex::new(Some(uuid.to_owned())),
+        request_uuid: Mutex::new(None),
+        prewarmed: tokio::sync::Mutex::new(None),
+        commands: Mutex::new(None),
+        streaming: AtomicBool::new(false),
+    });
+    state.calls.insert(slot);
+    if let Some(plivo) = state.plivo.clone() {
+        let uuid = uuid.to_owned();
+        let callback = format!("{}/plivo/recording/{id}", state.config.public_base_url);
+        tokio::spawn(async move {
+            if let Err(e) = plivo.start_recording(&uuid, max + 60, &callback).await {
+                tracing::error!(call = %id, error = %e, "could not start recording");
+            }
+        });
+    }
+    tracing::info!(call = %id, number = %number, caller = %mask_phone(caller), "inbound call taken");
+    Ok(id)
 }
 
 /// `POST /plivo/recording/{call_id}`: recording ready.
@@ -294,6 +460,12 @@ pub async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalises_plivo_numbers() {
+        assert_eq!(e164("918012345678"), "+918012345678");
+        assert_eq!(e164("+91 80123 45678"), "+918012345678");
+    }
 
     #[test]
     fn maps_final_status() {

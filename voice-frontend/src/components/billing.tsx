@@ -59,7 +59,7 @@ export function RatesTable({ rates }: { rates: Rates }) {
 }
 
 export function UsageTable({ usage }: { usage: MonthUsage }) {
-  if (usage.by_kind.length === 0) {
+  if (usage.by_kind.length === 0 && !usage.numbers) {
     return <p className="py-6 text-center text-sm text-muted-foreground">No charged calls this month yet.</p>;
   }
   return (
@@ -83,8 +83,16 @@ export function UsageTable({ usage }: { usage: MonthUsage }) {
             <TableCell className="text-right tabular-nums">{rupees(k.amount)}</TableCell>
           </TableRow>
         ))}
+        {usage.numbers > 0 && (
+          <TableRow>
+            <TableCell colSpan={4}>
+              Number rent ({usage.numbers} {usage.numbers === 1 ? "number" : "numbers"}, incl. GST)
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{rupees(usage.number_rental)}</TableCell>
+          </TableRow>
+        )}
         <TableRow>
-          <TableCell colSpan={4}>GST</TableCell>
+          <TableCell colSpan={4}>GST on calls</TableCell>
           <TableCell className="text-right tabular-nums">{rupees(usage.gst)}</TableCell>
         </TableRow>
         <TableRow>

@@ -124,6 +124,12 @@ struct CallRow {
     rating_note: Option<String>,
     charge_paise: Option<i64>,
     charge_breakdown: Option<Value>,
+    direction: String,
+    business_number: Option<String>,
+    handled_by: Option<String>,
+    ivr_menu_id: Option<uuid::Uuid>,
+    ivr_path: Option<Value>,
+    ivr_secs: Option<i32>,
 }
 
 /// What the organisation is charged for a call (GST included): `total` is
@@ -324,6 +330,12 @@ pub async fn get_call(
         "ended_at": call.ended_at,
         "duration_secs": call.duration_secs,
         "end_reason": call.end_reason,
+        "direction": call.direction,
+        "business_number": call.business_number,
+        "handled_by": call.handled_by.as_deref().unwrap_or("ai"),
+        "ivr_menu_id": call.ivr_menu_id,
+        "ivr_path": call.ivr_path,
+        "ivr_secs": call.ivr_secs,
         "in_progress": state.calls.get(id).is_some(),
         "transcript": turns.iter().map(|t| json!({
             "seq": t.seq,
@@ -383,6 +395,8 @@ pub struct ListQuery {
     status: Option<String>,
     /// Only calls placed with this agent.
     agent_id: Option<uuid::Uuid>,
+    /// `inbound` or `outbound`.
+    direction: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -409,6 +423,9 @@ struct ListRow {
     review_score: Option<i16>,
     rating: Option<i16>,
     charge_paise: Option<i64>,
+    direction: String,
+    handled_by: Option<String>,
+    ivr_label: Option<String>,
     total: i64,
 }
 
@@ -422,17 +439,23 @@ pub async fn list_calls(
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0).max(0);
     let rows: Vec<ListRow> = sqlx::query_as(
-        "SELECT c.id, c.status, c.to_number, c.lead_name, c.language, c.detected_language, \
+        "SELECT c.id, c.status, c.to_number, \
+           COALESCE(NULLIF(c.lead_name, ''), c.extracted_fields->>'name', '') AS lead_name, c.language, c.detected_language, \
            c.created_at, c.answered_at, c.ended_at, c.duration_secs, c.end_reason, c.cost_inr, \
            c.telephony_cost_inr, c.extracted_fields->>'interest_level' AS interest_level, \
            c.extracted_fields->>'summary' AS summary, \
            (SELECT count(*) FROM appointments a WHERE a.call_id = c.id) AS appointments, \
            (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY l.first_audio_sent_ms) \
               FROM turn_latency l WHERE l.call_id = c.id) AS v2v_p50, \
-           c.agent_id, g.name AS agent_name, c.review_score, c.rating, c.charge_paise, count(*) OVER () AS total \
+           c.agent_id, g.name AS agent_name, c.review_score, c.rating, c.charge_paise, \
+           c.direction, c.handled_by, \
+           (SELECT e->>'label' FROM jsonb_array_elements(COALESCE(c.ivr_path, '[]'::jsonb)) e \
+              WHERE e->>'digit' IS NOT NULL ORDER BY (e->>'at_ms')::int8 DESC LIMIT 1) AS ivr_label, \
+           count(*) OVER () AS total \
          FROM calls c LEFT JOIN agents g ON g.id = c.agent_id \
          WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.status = $2) \
            AND ($5::uuid IS NULL OR c.agent_id = $5) \
+           AND ($6::text IS NULL OR c.direction = $6) \
          ORDER BY c.created_at DESC LIMIT $3 OFFSET $4",
     )
     .bind(p.tenant.0)
@@ -440,6 +463,7 @@ pub async fn list_calls(
     .bind(limit)
     .bind(offset)
     .bind(q.agent_id)
+    .bind(q.direction.as_deref())
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
@@ -475,6 +499,9 @@ pub async fn list_calls(
                 "rating": r.rating,
                 "charge": r.charge_paise.map(billing::inr),
                 "charge_pending": r.charge_paise.is_none() && r.ended_at.is_some(),
+                "direction": r.direction,
+                "handled_by": r.handled_by.as_deref().unwrap_or("ai"),
+                "ivr_label": r.ivr_label,
             });
             if platform {
                 v["cost_excl_gst"] = json!(inr(excl));

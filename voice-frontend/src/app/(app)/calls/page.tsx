@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronLeftIcon, ChevronRightIcon, PhoneCallIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, PhoneCallIcon, PhoneIncomingIcon, PhoneOutgoingIcon } from "lucide-react";
 
 import { EmptyState, ErrorAlert, InterestBadge, LoadingBlock, Money, PageHeader, StatusBadge } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -21,10 +21,12 @@ export default function CallsPage() {
   const router = useRouter();
   const [status, setStatus] = useState("all");
   const [agent, setAgent] = useState("all");
+  const [direction, setDirection] = useState("all");
   const [offset, setOffset] = useState(0);
   const query = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
   if (status !== "all") query.set("status", status);
   if (agent !== "all") query.set("agent_id", agent);
+  if (direction !== "all") query.set("direction", direction);
   const calls = useApi<CallList>(`calls?${query}`, {
     refreshMs: (d) => (d?.calls.some((c) => c.in_progress) ? 3000 : 20_000),
   });
@@ -38,6 +40,22 @@ export default function CallsPage() {
         description={calls.data ? `${total} call${total === 1 ? "" : "s"}` : undefined}
         actions={
           <>
+            <Select
+              value={direction}
+              onValueChange={(v) => {
+                setDirection(v);
+                setOffset(0);
+              }}
+            >
+              <SelectTrigger className="w-36" aria-label="Direction">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">In and out</SelectItem>
+                <SelectItem value="outbound">Outgoing</SelectItem>
+                <SelectItem value="inbound">Incoming</SelectItem>
+              </SelectContent>
+            </Select>
             <Select
               value={agent}
               onValueChange={(v) => {
@@ -95,7 +113,7 @@ export default function CallsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Status</TableHead>
-                  <TableHead>Lead</TableHead>
+                  <TableHead>Customer</TableHead>
                   <TableHead className="hidden md:table-cell">Agent</TableHead>
                   <TableHead className="hidden lg:table-cell">Language</TableHead>
                   <TableHead>Interest</TableHead>
@@ -112,12 +130,22 @@ export default function CallsPage() {
                       <StatusBadge status={c.status} live={c.in_progress} />
                     </TableCell>
                     <TableCell>
-                      <Link href={`/calls/${c.call_id}`} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
-                        {c.lead_name}
+                      <Link href={`/calls/${c.call_id}`} className="inline-flex items-center gap-1.5 font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                        {c.direction === "inbound" ? (
+                          <PhoneIncomingIcon className="size-3.5 text-muted-foreground" aria-label="Incoming" />
+                        ) : (
+                          <PhoneOutgoingIcon className="size-3.5 text-muted-foreground" aria-label="Outgoing" />
+                        )}
+                        {c.lead_name || (c.direction === "inbound" ? "Caller" : "—")}
                       </Link>
-                      <div className="text-xs text-muted-foreground tabular-nums">{c.to}</div>
+                      <div className="text-xs text-muted-foreground tabular-nums">
+                        {c.to}
+                        {c.ivr_label && ` · pressed ${c.ivr_label}`}
+                      </div>
                     </TableCell>
-                    <TableCell className="hidden md:table-cell">{c.agent_name ?? <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell className="hidden md:table-cell">
+                      {c.handled_by === "ivr" ? <span className="text-muted-foreground">IVR only</span> : (c.agent_name ?? <span className="text-muted-foreground">—</span>)}
+                    </TableCell>
                     <TableCell className="hidden lg:table-cell">{languageName(c.detected_language ?? c.language)}</TableCell>
                     <TableCell>
                       <InterestBadge level={c.interest_level} />
