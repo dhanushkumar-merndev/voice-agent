@@ -332,3 +332,62 @@ export interface Options {
   call_hours: { enforced: boolean; start_hour: number; end_hour: number; timezone: string; open_now: boolean };
   embedding_model_ready: boolean;
 }
+
+export type Role = "super_admin" | "org_admin" | "staff";
+
+export interface OrgFeatures {
+  ai: boolean;
+  ivr: boolean;
+  staff_calling: boolean;
+  api: boolean;
+}
+
+export interface Org {
+  id: string;
+  name: string;
+  slug: string;
+  status: "active" | "suspended";
+  features: OrgFeatures;
+  max_concurrent_calls: number;
+}
+
+/** GET /v1/me. */
+export interface Me {
+  /** super_admin | org_admin | staff, or root / api_key for keys. */
+  role: Role | "root" | "api_key";
+  platform: boolean;
+  user: { id: string; username: string; display_name: string; role: Role; phone: string | null } | null;
+  scopes: string[] | null;
+  org: Org;
+  orgs: { id: string; name: string; slug: string; status: string }[] | null;
+  api_base_url: string;
+}
+
+export interface User {
+  id: string;
+  username: string;
+  display_name: string;
+  role: Role;
+  phone: string | null;
+  active: boolean;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export interface ApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  /** Only in the create response. */
+  key?: string;
+}
+
+export interface OrgSummary extends Org {
+  created_at: string;
+  users: number;
+  calls_30d: number;
+}

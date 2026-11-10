@@ -1,6 +1,6 @@
 import { type NextRequest } from "next/server";
 
-import { BACKEND_URL, backendApiKey } from "@/lib/server-config";
+import { BACKEND_URL, backendAuth, requestSession, signInRequired } from "@/lib/server-config";
 
 const CALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -16,17 +16,12 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/recordin
   if (!CALL_ID.test(id)) {
     return Response.json({ error: { code: "bad_request", message: "bad call id" } }, { status: 400 });
   }
-  const key = backendApiKey();
-  if (!key) {
-    return Response.json(
-      { error: { code: "not_configured", message: "VOICE_API_KEY is not set for the dashboard server" } },
-      { status: 503 },
-    );
-  }
+  const session = await requestSession(request);
+  if (!session) return signInRequired();
   let signed: string | null = null;
   try {
     const res = await fetch(`${BACKEND_URL}/v1/calls/${id}`, {
-      headers: { "x-api-key": key },
+      headers: backendAuth(session),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });

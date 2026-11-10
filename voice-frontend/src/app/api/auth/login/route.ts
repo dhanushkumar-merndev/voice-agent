@@ -1,37 +1,47 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import { SESSION_COOKIE, SESSION_HOURS, authMode, createSession, safeEqual } from "@/lib/session";
+import { BACKEND_URL } from "@/lib/server-config";
+import { SESSION_COOKIE, cookieOptions, encodeSession, sessionsConfigured } from "@/lib/session";
 
-// Slows password guessing: one failed attempt per IP per second.
-const lastFailure = new Map<string, number>();
+interface BackendLogin {
+  token: string;
+  expires_at: string;
+  user: { role: string };
+}
 
-/** POST {password}: sets the session cookie when the password matches. */
+/** POST {username, password}: signs in on the backend and keeps its token in the session cookie. */
 export async function POST(request: NextRequest) {
-  const mode = authMode();
-  if (mode === "misconfigured") {
+  if (!sessionsConfigured()) {
     return NextResponse.json(
-      { error: { message: "DASHBOARD_PASSWORD is not set on the server" } },
+      { error: { message: "SESSION_SECRET (or API_KEY) is not set on the dashboard server" } },
       { status: 503 },
     );
   }
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-  const last = lastFailure.get(ip) ?? 0;
-  if (Date.now() - last < 1000) {
-    return NextResponse.json({ error: { message: "Too many attempts, wait a moment" } }, { status: 429 });
-  }
-  const body = (await request.json().catch(() => ({}))) as { password?: unknown };
+  const body = (await request.json().catch(() => ({}))) as { username?: unknown; password?: unknown };
+  const username = typeof body.username === "string" ? body.username : "";
   const password = typeof body.password === "string" ? body.password : "";
-  if (mode === "password" && !safeEqual(password, process.env.DASHBOARD_PASSWORD ?? "")) {
-    lastFailure.set(ip, Date.now());
-    return NextResponse.json({ error: { message: "Wrong password" } }, { status: 401 });
+  let res: Response;
+  try {
+    res = await fetch(`${BACKEND_URL}/v1/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password, device: "web" }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    return NextResponse.json({ error: { message: "The voice backend is not reachable" } }, { status: 502 });
   }
-  const response = NextResponse.json({ ok: true });
-  response.cookies.set(SESSION_COOKIE, await createSession(), {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production" && process.env.INSECURE_COOKIES !== "1",
-    path: "/",
-    maxAge: SESSION_HOURS * 3600,
-  });
+  const data = (await res.json().catch(() => null)) as (BackendLogin & { error?: { message?: string } }) | null;
+  if (!res.ok || !data?.token) {
+    return NextResponse.json(
+      { error: { message: data?.error?.message ?? "Sign-in failed" } },
+      { status: res.status === 200 ? 502 : res.status },
+    );
+  }
+  const exp = new Date(data.expires_at).getTime();
+  const cookie = await encodeSession({ token: data.token, role: data.user.role, org: null, exp });
+  const response = NextResponse.json({ ok: true, role: data.user.role });
+  response.cookies.set(SESSION_COOKIE, cookie, cookieOptions(exp));
   return response;
 }

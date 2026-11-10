@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 
 function LoginForm() {
   const params = useSearchParams();
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -22,7 +23,7 @@ function LoginForm() {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ username: username.trim(), password }),
     });
     if (res.ok) {
       const next = params.get("next");
@@ -42,23 +43,34 @@ function LoginForm() {
           <PhoneOutgoingIcon className="size-5" />
         </div>
         <CardTitle>Voice Agents</CardTitle>
-        <CardDescription>Enter the dashboard password to continue.</CardDescription>
+        <CardDescription>Sign in with your username and password.</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={submit} className="grid gap-4">
+          <div className="grid gap-2">
+            <Label htmlFor="username">Username</Label>
+            <Input
+              id="username"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              autoFocus
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </div>
           <div className="grid gap-2">
             <Label htmlFor="password">Password</Label>
             <Input
               id="password"
               type="password"
               autoComplete="current-password"
-              autoFocus
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
-          <Button type="submit" disabled={busy || !password}>
+          <Button type="submit" disabled={busy || !password || !username.trim()}>
             <LockIcon data-icon="inline-start" />
             {busy ? "Signing in…" : "Sign in"}
           </Button>

@@ -70,6 +70,8 @@ pub async fn me(State(state): State<AppState>, p: Principal) -> ApiResult<Json<V
         "scopes": scopes,
         "org": auth::org_json(&state.db, p.tenant).await?,
         "orgs": orgs,
+        // Where API keys and the MCP server are used from.
+        "api_base_url": state.config.public_base_url,
     })))
 }
 

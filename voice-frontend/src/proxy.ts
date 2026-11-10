@@ -1,14 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import { SESSION_COOKIE, authMode, verifySession } from "@/lib/session";
+import { SESSION_COOKIE, readSession } from "@/lib/session";
 
-/** Every page and /api/v1 call needs a dashboard session (see lib/session). */
+/** Every page and /api/v1 call needs a signed-in session (see lib/session). */
 export async function proxy(request: NextRequest) {
-  const mode = authMode();
-  if (mode === "open") return NextResponse.next();
-  const ok =
-    mode === "password" && (await verifySession(request.cookies.get(SESSION_COOKIE)?.value));
-  if (ok) return NextResponse.next();
+  if (await readSession(request.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
   if (request.nextUrl.pathname.startsWith("/api/")) {
     return NextResponse.json(
       { error: { code: "unauthorized", message: "sign in to the dashboard" } },

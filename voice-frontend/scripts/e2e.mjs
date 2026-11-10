@@ -5,7 +5,8 @@
 // recordings. Leaves no data behind.
 //
 //   node scripts/e2e.mjs [http://127.0.0.1:3100]
-// Reads DASHBOARD_PASSWORD from the environment or the root ../.env.
+// Signs in as ADMIN_USERNAME (default admin) with ADMIN_PASSWORD or
+// DASHBOARD_PASSWORD, from the environment or the root ../.env.
 
 import { readFileSync } from "node:fs";
 
@@ -56,30 +57,33 @@ async function req(method, path, { body, headers = {}, raw } = {}) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- sign-in -----------------------------------------------------------------
-const password = envLocal("DASHBOARD_PASSWORD");
+const username = envLocal("ADMIN_USERNAME") || "admin";
+const password = envLocal("ADMIN_PASSWORD") || envLocal("DASHBOARD_PASSWORD");
 let r = await req("GET", "/");
-const open = r.status === 200;
-if (!open) {
-  check(r.status === 307 && r.headers.get("location")?.includes("/login"), "pages redirect to /login without a session", String(r.status));
-  r = await req("GET", "/api/v1/stats");
-  check(r.status === 401, "API refuses requests without a session", String(r.status));
-  r = await req("GET", "/api/recordings/00000000-0000-0000-0000-000000000000");
-  check(r.status === 401, "recordings need a session", String(r.status));
-  r = await req("GET", "/api/kb-files/00000000-0000-0000-0000-000000000000/00000000-0000-0000-0000-000000000000");
-  check(r.status === 401, "knowledge files need a session", String(r.status));
-  r = await req("POST", "/api/auth/login", { body: { password: "wrong-password" } });
-  check(r.status === 401, "wrong password is rejected");
-  await sleep(1100); // the login throttle allows one failure per second
-  check(Boolean(password), "DASHBOARD_PASSWORD is available to the test");
-  r = await req("POST", "/api/auth/login", { body: { password } });
-  check(r.status === 200, "correct password signs in", String(r.status));
-  cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
-  check(cookie.startsWith("vd_session="), "session cookie is set");
-  check(/httponly/i.test(r.headers.get("set-cookie") ?? ""), "session cookie is HttpOnly");
-}
+check(r.status === 307 && r.headers.get("location")?.includes("/login"), "pages redirect to /login without a session", String(r.status));
+r = await req("GET", "/api/v1/stats");
+check(r.status === 401, "API refuses requests without a session", String(r.status));
+r = await req("GET", "/api/recordings/00000000-0000-0000-0000-000000000000");
+check(r.status === 401, "recordings need a session", String(r.status));
+r = await req("GET", "/api/kb-files/00000000-0000-0000-0000-000000000000/00000000-0000-0000-0000-000000000000");
+check(r.status === 401, "knowledge files need a session", String(r.status));
+r = await req("GET", "/api/v1/stats", { headers: { cookie: "vd_session=eyJ0b2tlbiI6InhzIn0.forged" } });
+check(r.status === 401, "a forged session cookie is refused", String(r.status));
+r = await req("POST", "/api/auth/login", { body: { username, password: "wrong-password" } });
+check(r.status === 401, "wrong password is rejected", String(r.status));
+check(Boolean(password), "ADMIN_PASSWORD (or DASHBOARD_PASSWORD) is available to the test");
+r = await req("POST", "/api/auth/login", { body: { username, password } });
+check(r.status === 200, "username and password sign in", String(r.status));
+cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
+check(cookie.startsWith("vd_session="), "session cookie is set");
+check(/httponly/i.test(r.headers.get("set-cookie") ?? ""), "session cookie is HttpOnly");
+check(!JSON.stringify(r.json ?? {}).includes("vs_"), "the backend token is not given to the browser");
+r = await req("GET", "/api/v1/me");
+check(r.status === 200 && r.json?.platform === true && Array.isArray(r.json?.orgs), "signed in as the platform admin", JSON.stringify(r.json?.role));
+const signedIn = cookie;
 
 // --- pages ---------------------------------------------------------------------
-for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge"]) {
+for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge", "/team", "/settings/api", "/admin/orgs"]) {
   r = await req("GET", p);
   check(r.status === 200, `page ${p} renders`, String(r.status));
 }
@@ -202,8 +206,22 @@ check(r.status === 204, "document deleted");
 r = await req("DELETE", `/api/v1/knowledge-bases/${kb}`);
 check(r.status === 204, "knowledge base deleted");
 
-if (cookie) {
-  r = await req("POST", "/api/auth/logout");
-  check(r.status === 200, "sign out");
-}
+// --- organisations, people and keys -----------------------------------------------
+r = await req("GET", "/api/v1/admin/orgs");
+check(r.status === 200 && r.json.orgs.length >= 1, "platform admin lists organisations");
+r = await req("GET", "/api/v1/users");
+check(r.status === 200 && Array.isArray(r.json?.users), "team list");
+r = await req("POST", "/api/v1/api-keys", { body: { name: "e2e", scopes: ["read"] } });
+check(r.status === 201 && r.json.key?.startsWith("vk_"), "API key created and shown once");
+const keyId = r.json.id;
+r = await req("GET", "/api/v1/api-keys");
+check(r.json.keys.every((k) => !("key" in k)), "listed keys never include the secret");
+r = await req("DELETE", `/api/v1/api-keys/${keyId}`);
+check(r.status === 204, "API key revoked");
+
+r = await req("POST", "/api/auth/logout");
+check(r.status === 200, "sign out");
+cookie = signedIn;
+r = await req("GET", "/api/v1/me");
+check(r.status === 401, "the old session no longer works after sign-out", String(r.status));
 console.log(`\n${passed} checks passed against ${BASE}`);

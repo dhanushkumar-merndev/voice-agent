@@ -1,4 +1,6 @@
-import { BACKEND_URL, backendApiKey } from "@/lib/server-config";
+import { type NextRequest } from "next/server";
+
+import { BACKEND_URL, backendAuth, requestSession, signInRequired } from "@/lib/server-config";
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -7,22 +9,17 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * dashboard so the browser can read it (agent-pack export) without needing
  * access to the storage server. The session check happens in src/proxy.ts.
  */
-export async function GET(_request: Request, ctx: RouteContext<"/api/kb-files/[kb]/[doc]">) {
+export async function GET(request: NextRequest, ctx: RouteContext<"/api/kb-files/[kb]/[doc]">) {
   const { kb, doc } = await ctx.params;
   if (!ID.test(kb) || !ID.test(doc)) {
     return Response.json({ error: { code: "bad_request", message: "bad document id" } }, { status: 400 });
   }
-  const key = backendApiKey();
-  if (!key) {
-    return Response.json(
-      { error: { code: "not_configured", message: "VOICE_API_KEY is not set for the dashboard server" } },
-      { status: 503 },
-    );
-  }
+  const session = await requestSession(request);
+  if (!session) return signInRequired();
   let signed: string | null = null;
   try {
     const res = await fetch(`${BACKEND_URL}/v1/knowledge-bases/${kb}/documents/${doc}`, {
-      headers: { "x-api-key": key },
+      headers: backendAuth(session),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });

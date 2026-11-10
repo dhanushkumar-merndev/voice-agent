@@ -1,20 +1,15 @@
 import { type NextRequest } from "next/server";
 
-import { BACKEND_URL, backendApiKey } from "@/lib/server-config";
+import { BACKEND_URL, backendAuth, requestSession, signInRequired } from "@/lib/server-config";
 
 /**
- * Forwards /api/v1/* to the voice backend's /v1/*, adding the API key on the
- * server so it never reaches the browser. The session check happens in
- * src/proxy.ts before this runs.
+ * Forwards /api/v1/* to the voice backend's /v1/* as the signed-in person
+ * (their token stays on the server, in the session cookie). The backend
+ * decides what they may see and do.
  */
 async function forward(request: NextRequest, ctx: RouteContext<"/api/v1/[...path]">) {
-  const key = backendApiKey();
-  if (!key) {
-    return Response.json(
-      { error: { code: "not_configured", message: "VOICE_API_KEY is not set for the dashboard server" } },
-      { status: 503 },
-    );
-  }
+  const session = await requestSession(request);
+  if (!session) return signInRequired();
   // Only same-site pages may change data (the session cookie is SameSite=Lax
   // already; this also covers top-level form posts).
   if (request.method !== "GET") {
@@ -28,7 +23,7 @@ async function forward(request: NextRequest, ctx: RouteContext<"/api/v1/[...path
     return Response.json({ error: { code: "bad_request", message: "bad path" } }, { status: 400 });
   }
   const url = `${BACKEND_URL}/v1/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`;
-  const headers = new Headers({ "x-api-key": key });
+  const headers = new Headers(backendAuth(session));
   for (const h of ["content-type", "idempotency-key", "accept"]) {
     const v = request.headers.get(h);
     if (v) headers.set(h, v);
