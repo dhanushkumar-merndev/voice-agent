@@ -64,6 +64,19 @@ struct Inner {
     offers: HashMap<Uuid, oneshot::Sender<Reply>>,
 }
 
+/// Presence totals across all organisations.
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct DeskCounts {
+    /// People with at least one screen open.
+    pub connected: usize,
+    /// Open screens (web tabs and phones).
+    pub screens: usize,
+    /// People Online for calls.
+    pub online: usize,
+    /// People offered, ringing or on a call.
+    pub busy: usize,
+}
+
 /// One staff member.
 pub struct Staff {
     /// User ID.
@@ -217,6 +230,27 @@ impl Desk {
             }
         }
         entry.clone()
+    }
+
+    /// Staff with a screen open, Online, and busy with a call; plus open
+    /// screens (web tabs and phones), by organisation, for the metrics page.
+    pub fn counts(&self) -> HashMap<TenantId, DeskCounts> {
+        let mut out: HashMap<TenantId, DeskCounts> = HashMap::new();
+        for e in &self.staff {
+            let inner = e.value().lock();
+            let c = out.entry(e.value().tenant).or_default();
+            if !inner.screens.is_empty() {
+                c.connected += 1;
+                c.screens += inner.screens.len();
+            }
+            if inner.online {
+                c.online += 1;
+            }
+            if inner.busy.is_some() {
+                c.busy += 1;
+            }
+        }
+        out
     }
 
     /// Looks up a person.

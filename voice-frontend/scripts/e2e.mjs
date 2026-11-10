@@ -215,6 +215,12 @@ r = await req("POST", "/api/v1/users", { body: { username: "e2e-abroad", display
 check(r.status === 400 && /\+91/.test(r.json?.error?.message ?? ""), "a staff mobile outside the allowed countries is refused", r.text);
 r = await req("GET", "/api/v1/options");
 check(r.status === 200 && typeof r.json?.booking_available === "boolean", "options say whether booking is available");
+r = await req("GET", "/api/v1/metrics");
+check(r.status === 200 && Array.isArray(r.json?.org?.samples) && r.json.org.samples.length > 0, "metrics: organisation history", r.text.slice(0, 200));
+check(r.json?.server?.limits?.cpu_cores > 0 && r.json.server.samples.at(-1)?.memory_bytes > 0, "metrics: server CPU and memory for the platform admin");
+const lastT = r.json?.org?.samples.at(-1)?.t ?? 0;
+r = await req("GET", `/api/v1/metrics?since=${lastT}`);
+check(r.status === 200 && r.json.org.samples.every((x) => x.t > lastT), "metrics: only newer samples when asked");
 r = await req("POST", "/api/v1/api-keys", { body: { name: "e2e", scopes: ["read"] } });
 check(r.status === 201 && r.json.key?.startsWith("vk_"), "API key created and shown once");
 const keyId = r.json.id;

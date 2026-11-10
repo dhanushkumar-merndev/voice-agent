@@ -17,5 +17,6 @@ pub mod prompt_edit;
 pub mod queue;
 pub mod registry;
 pub mod spend;
+pub mod sysmon;
 pub mod training;
 pub mod util;

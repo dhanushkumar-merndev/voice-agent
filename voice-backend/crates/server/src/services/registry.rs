@@ -368,6 +368,32 @@ impl CallRegistry {
             .collect()
     }
 
+    /// Every live call as (organisation, stage, is a staff mobile leg),
+    /// for the metrics page.
+    pub fn stages(&self) -> Vec<(TenantId, &'static str, bool)> {
+        self.calls
+            .iter()
+            .map(|e| {
+                let slot = e.value();
+                let name = slot.stage().name;
+                (
+                    slot.tenant,
+                    if name.is_empty() { "starting" } else { name },
+                    slot.is_staff_leg(),
+                )
+            })
+            .collect()
+    }
+
+    /// Money held for live calls, in paise, by organisation.
+    pub fn held_by_tenant(&self) -> std::collections::HashMap<TenantId, i64> {
+        let mut out = std::collections::HashMap::new();
+        for h in self.holds().values() {
+            *out.entry(h.tenant).or_insert(0) += h.paise;
+        }
+        out
+    }
+
     /// Number of calls in flight.
     pub fn len(&self) -> usize {
         self.calls.len()

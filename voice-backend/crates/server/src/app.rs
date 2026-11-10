@@ -27,8 +27,8 @@ use crate::{
     error::ApiError,
     middleware::{authenticate, track_http},
     routes::{
-        admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, mcp, plivo, stats,
-        users,
+        admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, mcp, metrics, plivo,
+        stats, users,
     },
     state::AppState,
 };
@@ -98,6 +98,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/desk/ticket", post(desk::ticket))
         .route("/v1/desk/calls", post(desk::click_to_call))
         .route("/v1/live", get(desk::live))
+        .route("/v1/metrics", get(metrics::metrics))
         .route("/v1/teams", get(desk::list_teams).post(desk::create_team))
         .route(
             "/v1/teams/{id}",

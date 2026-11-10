@@ -70,7 +70,17 @@ pub async fn track_http(req: Request, next: Next) -> Response {
 
     let response = next.run(req).await;
 
-    let status = response.status().as_u16().to_string();
+    let code = response.status().as_u16();
+    let elapsed = start.elapsed();
+    crate::services::sysmon::HTTP_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::services::sysmon::HTTP_MICROS.fetch_add(
+        u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    if code >= 500 {
+        crate::services::sysmon::HTTP_5XX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let status = code.to_string();
     metrics::counter!(
         metric_names::HTTP_REQUESTS_TOTAL,
         "method" => method.clone(),
@@ -83,6 +93,6 @@ pub async fn track_http(req: Request, next: Next) -> Response {
         "method" => method,
         "route" => route
     )
-    .record(start.elapsed().as_secs_f64() * 1000.0);
+    .record(elapsed.as_secs_f64() * 1000.0);
     response
 }

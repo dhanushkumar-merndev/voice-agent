@@ -228,6 +228,7 @@ pub async fn build_state(
 /// Background housekeeping: stale call slots, LLM connection keep-alive,
 /// cached phrase audio and missing phone costs or recordings.
 pub fn spawn_housekeeping(state: &AppState) {
+    crate::services::sysmon::spawn(state);
     let s = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));

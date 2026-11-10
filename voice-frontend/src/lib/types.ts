@@ -677,3 +677,47 @@ export interface DeskCallState {
   /** Browser clock when the call connected (set by the desk). */
   since_ms?: number;
 }
+
+/** One organisation at one moment (GET /v1/metrics). */
+export interface OrgMetricSample {
+  t: number;
+  calls: number;
+  stages: Partial<Record<string, number>>;
+  staff_connected: number;
+  staff_online: number;
+  staff_busy: number;
+  held_rupees: number;
+}
+
+/** The whole server at one moment (platform admin only). */
+export interface ServerMetricSample extends OrgMetricSample {
+  cpu_cores: number;
+  memory_bytes: number;
+  staff_legs: number;
+  screens: number;
+  db_in_use: number;
+  db_idle: number;
+  http_rps: number;
+  http_5xx_per_min: number;
+  http_avg_ms: number;
+  open_fds: number;
+}
+
+export interface MetricsResponse {
+  interval_secs: number;
+  org: { id: string; samples: OrgMetricSample[] };
+  server: {
+    limits: { cpu_cores: number; memory_bytes: number | null; db_max: number; uptime_secs: number; version: string };
+    samples: ServerMetricSample[];
+    orgs: {
+      id: string;
+      name: string | null;
+      calls: number;
+      stages: Partial<Record<string, number>>;
+      staff_connected: number;
+      staff_online: number;
+      staff_busy: number;
+      held_rupees: number;
+    }[];
+  } | null;
+}

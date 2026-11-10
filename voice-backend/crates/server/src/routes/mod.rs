@@ -10,6 +10,7 @@ pub mod health;
 pub mod ivr;
 pub mod kb;
 pub mod mcp;
+pub mod metrics;
 pub mod plivo;
 pub mod stats;
 pub mod users;

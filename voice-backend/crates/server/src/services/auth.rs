@@ -216,6 +216,7 @@ pub fn required_perm(method: &Method, route: &str) -> Perm {
     if route.starts_with("/v1/billing")
         || route.starts_with("/v1/users")
         || route.starts_with("/v1/api-keys")
+        || route == "/v1/metrics"
     {
         return Perm::Manage;
     }
@@ -770,6 +771,8 @@ mod tests {
             Perm::Read
         );
         assert_eq!(required_perm(&get, "/v1/admin/orgs"), Perm::Platform);
+        // Staff do not see the metrics page.
+        assert_eq!(required_perm(&get, "/v1/metrics"), Perm::Manage);
         assert_eq!(required_perm(&get, "/v1/costs"), Perm::Platform);
         assert_eq!(required_perm(&get, "/v1/billing"), Perm::Manage);
         // Staff and read-only keys never see colleagues' mobiles or the keys.
