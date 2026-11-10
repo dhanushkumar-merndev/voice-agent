@@ -21,6 +21,7 @@ use crate::{
         billing,
         calls::{self, CreateCall},
         idempotency::{self, Begin},
+        registry::CallPlan,
         training::{self, Feedback},
         util::{percentile, sha256_hex},
     },
@@ -130,6 +131,8 @@ struct CallRow {
     ivr_menu_id: Option<uuid::Uuid>,
     ivr_path: Option<Value>,
     ivr_secs: Option<i32>,
+    user_id: Option<uuid::Uuid>,
+    connected_at: Option<DateTime<Utc>>,
 }
 
 /// What the organisation is charged for a call (GST included): `total` is
@@ -310,6 +313,15 @@ pub async fn get_call(
         None => None,
     };
 
+    let staff_name: Option<String> = match call.user_id {
+        Some(u) => sqlx::query_as::<_, (String,)>("SELECT display_name FROM users WHERE id = $1")
+            .bind(u)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(AppError::from)?
+            .map(|(n,)| n),
+        None => None,
+    };
     let mut out = json!({
         "call_id": call.id,
         "status": call.status,
@@ -336,6 +348,9 @@ pub async fn get_call(
         "ivr_menu_id": call.ivr_menu_id,
         "ivr_path": call.ivr_path,
         "ivr_secs": call.ivr_secs,
+        "staff_id": call.user_id,
+        "staff_name": staff_name,
+        "connected_at": call.connected_at,
         "in_progress": state.calls.get(id).is_some(),
         "transcript": turns.iter().map(|t| json!({
             "seq": t.seq,
@@ -426,6 +441,7 @@ struct ListRow {
     direction: String,
     handled_by: Option<String>,
     ivr_label: Option<String>,
+    staff_name: Option<String>,
     total: i64,
 }
 
@@ -451,8 +467,8 @@ pub async fn list_calls(
            c.direction, c.handled_by, \
            (SELECT e->>'label' FROM jsonb_array_elements(COALESCE(c.ivr_path, '[]'::jsonb)) e \
               WHERE e->>'digit' IS NOT NULL ORDER BY (e->>'at_ms')::int8 DESC LIMIT 1) AS ivr_label, \
-           count(*) OVER () AS total \
-         FROM calls c LEFT JOIN agents g ON g.id = c.agent_id \
+           su.display_name AS staff_name, count(*) OVER () AS total \
+         FROM calls c LEFT JOIN agents g ON g.id = c.agent_id LEFT JOIN users su ON su.id = c.user_id \
          WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.status = $2) \
            AND ($5::uuid IS NULL OR c.agent_id = $5) \
            AND ($6::text IS NULL OR c.direction = $6) \
@@ -502,6 +518,7 @@ pub async fn list_calls(
                 "direction": r.direction,
                 "handled_by": r.handled_by.as_deref().unwrap_or("ai"),
                 "ivr_label": r.ivr_label,
+                "staff_name": r.staff_name,
             });
             if platform {
                 v["cost_excl_gst"] = json!(inr(excl));
@@ -636,12 +653,21 @@ pub async fn hangup_call(
             )
                 .into_response());
         }
+        // Staff calls: end the staff member's mobile leg too.
+        let mut ended_leg = false;
+        for leg in state.calls.of(p.tenant) {
+            if matches!(&leg.plan, CallPlan::Leg(l) if l.staff && l.parent == id) {
+                crate::services::bridge::hangup_any(&state, leg.id, false).await;
+                ended_leg = true;
+            }
+        }
         // Not streaming yet: hang up the ringing call, or cancel the
         // request if Plivo has not reported a call UUID yet.
         if let Some(plivo) = &state.plivo {
             let result = match (slot.plivo_uuid(), slot.request_uuid()) {
                 (Some(uuid), _) => Some(plivo.hangup(&uuid).await),
                 (None, Some(request)) => Some(plivo.cancel_request(&request).await),
+                (None, None) if ended_leg => Some(Ok(())),
                 (None, None) => None,
             };
             if let Some(result) = result {

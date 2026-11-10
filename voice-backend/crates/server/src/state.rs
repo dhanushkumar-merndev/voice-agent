@@ -71,4 +71,6 @@ pub struct AppState {
     pub auth: SharedAuth,
     /// Appointment slots (`config/booking.toml`); `None` if it is invalid.
     pub booking: Option<Arc<Booking>>,
+    /// Staff presence and screen offers.
+    pub desk: Arc<crate::services::desk::Desk>,
 }

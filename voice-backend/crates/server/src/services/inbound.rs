@@ -13,10 +13,11 @@ use tokio::sync::mpsc;
 
 use super::{
     billing::{self, Kind},
+    bridge,
     calls::{self, AiExtras, CreateCall},
     ivr::{self, Action, Decision, Media},
-    postcall,
-    registry::{CallSlot, InboundPlan},
+    postcall, queue,
+    registry::{CallSlot, InboundPlan, Stage},
 };
 use crate::state::AppState;
 
@@ -72,53 +73,97 @@ pub async fn run(state: &AppState, slot: &Arc<CallSlot>, plan: InboundPlan, mut 
         Decision::Route(a) => a,
     };
     tracing::info!(call = %slot.id, route = action.kind(), menu_secs, "inbound call routed");
-    match action {
-        Action::Agent { id, greeting } => {
-            to_agent(state, slot, &plan.caller, id, greeting, menu_secs, media).await;
-        }
-        Action::Team { .. } => {
-            // Staff queues arrive with staff calling; until then nobody is
-            // free to take it.
-            let text = state.assets.lines(&language).unavailable.clone();
-            ivr::say_and_wait(state, slot.tenant, &language, &text, &mut media, &mut tts).await;
-            calls::hangup_line(state, slot).await;
-            add_tts(state, slot.id, tts).await;
-            finish(state, slot, "no_staff").await;
-        }
-        Action::Message { text } => {
-            ivr::say_and_wait(state, slot.tenant, &language, &text, &mut media, &mut tts).await;
-            calls::hangup_line(state, slot).await;
-            add_tts(state, slot.id, tts).await;
-            finish(state, slot, "message_played").await;
-        }
-        Action::Voicemail { prompt } => {
-            let audio = ivr::take_voicemail(
-                state,
-                slot.tenant,
-                &language,
-                prompt.as_deref(),
-                &mut media,
-                &mut tts,
-            )
-            .await;
-            calls::hangup_line(state, slot).await;
-            add_tts(state, slot.id, tts).await;
-            let reason = if audio.is_empty() {
-                "caller_hangup"
-            } else {
-                "voicemail"
-            };
-            finish(state, slot, reason).await;
-            if !audio.is_empty() {
-                let state = state.clone();
-                let id = slot.id;
-                tokio::spawn(async move { voicemail(&state, id, &language, audio).await });
+    let label = path
+        .iter()
+        .rev()
+        .find(|p| !p["digit"].is_null())
+        .and_then(|p| p["label"].as_str())
+        .map(str::to_owned);
+    let mut action = action;
+    // A team's fallback runs here too (once: a fallback to a team is
+    // treated as nobody available).
+    let mut queued = false;
+    loop {
+        match action {
+            Action::Agent { id, greeting } => {
+                slot.set_stage(Stage::now("ai"));
+                let secs = began.elapsed().as_secs() as i32;
+                to_agent(state, slot, &plan.caller, id, greeting, secs, media).await;
+            }
+            Action::Team { id } if !queued => {
+                queued = true;
+                let info = queue::CallInfo {
+                    caller: plan.caller.clone(),
+                    business_number: plan.business_number.clone(),
+                    label: label.clone(),
+                };
+                match queue::run(state, slot, id, &info, &mut media).await {
+                    queue::Outcome::Talked {
+                        user,
+                        connected,
+                        tracks,
+                    } => {
+                        finish(state, slot, "completed").await;
+                        state.desk.call_done(user, slot.id, true);
+                        let state = state.clone();
+                        let id = slot.id;
+                        tokio::spawn(async move {
+                            bridge::transcribe_staff_call(&state, id, connected, tracks).await
+                        });
+                    }
+                    queue::Outcome::Gone => finish(state, slot, "caller_hangup").await,
+                    queue::Outcome::Fallback(next) => {
+                        tracing::info!(call = %slot.id, fallback = next.kind(), "team fallback");
+                        action = next;
+                        continue;
+                    }
+                }
+            }
+            Action::Team { .. } => {
+                let text = state.assets.lines(&language).unavailable.clone();
+                ivr::say_and_wait(state, slot.tenant, &language, &text, &mut media, &mut tts).await;
+                calls::hangup_line(state, slot).await;
+                add_tts(state, slot.id, tts).await;
+                finish(state, slot, "no_staff").await;
+            }
+            Action::Message { text } => {
+                slot.set_stage(Stage::now("message"));
+                ivr::say_and_wait(state, slot.tenant, &language, &text, &mut media, &mut tts).await;
+                calls::hangup_line(state, slot).await;
+                add_tts(state, slot.id, tts).await;
+                finish(state, slot, "message_played").await;
+            }
+            Action::Voicemail { prompt } => {
+                slot.set_stage(Stage::now("voicemail"));
+                let audio = ivr::take_voicemail(
+                    state,
+                    slot.tenant,
+                    &language,
+                    prompt.as_deref(),
+                    &mut media,
+                    &mut tts,
+                )
+                .await;
+                calls::hangup_line(state, slot).await;
+                add_tts(state, slot.id, tts).await;
+                let reason = if audio.is_empty() {
+                    "caller_hangup"
+                } else {
+                    "voicemail"
+                };
+                finish(state, slot, reason).await;
+                if !audio.is_empty() {
+                    let state = state.clone();
+                    let id = slot.id;
+                    tokio::spawn(async move { voicemail(&state, id, &language, audio).await });
+                }
+            }
+            Action::Hangup | Action::Menu { .. } => {
+                calls::hangup_line(state, slot).await;
+                finish(state, slot, "ivr_hangup").await;
             }
         }
-        Action::Hangup | Action::Menu { .. } => {
-            calls::hangup_line(state, slot).await;
-            finish(state, slot, "ivr_hangup").await;
-        }
+        break;
     }
 }
 
@@ -147,7 +192,7 @@ async fn add_tts(state: &AppState, call: CallId, inr: f64) {
 
 /// Ends a call nobody (or only the IVR) talked on: status, duration,
 /// charge, and the slot is freed.
-async fn finish(state: &AppState, slot: &CallSlot, reason: &str) {
+pub(crate) async fn finish(state: &AppState, slot: &CallSlot, reason: &str) {
     let r = sqlx::query(
         "UPDATE calls SET \
            status = CASE WHEN status IN ('queued', 'ringing', 'in_progress') THEN 'completed' ELSE status END, \

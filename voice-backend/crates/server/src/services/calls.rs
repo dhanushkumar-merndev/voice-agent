@@ -1,7 +1,7 @@
 //! Call lifecycle: create → dial → (ring: prewarm) → answer → media stream → finalize.
 
 use std::{
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
@@ -176,21 +176,16 @@ pub async fn create(
     .execute(&state.db)
     .await?;
 
-    let slot = Arc::new(CallSlot {
-        id: call_id,
+    let mut slot = CallSlot::new(
+        call_id,
         tenant,
-        kb_id: ai.kb_id,
-        plan: CallPlan::Ai(Box::new(ai.params)),
-        booking: ai.booking,
-        max_duration_secs: max_duration,
+        CallPlan::Ai(Box::new(ai.params)),
+        max_duration,
         simulated,
-        created: Instant::now(),
-        plivo_uuid: Mutex::new(None),
-        request_uuid: Mutex::new(None),
-        prewarmed: tokio::sync::Mutex::new(None),
-        commands: Mutex::new(None),
-        streaming: std::sync::atomic::AtomicBool::new(false),
-    });
+    );
+    slot.kb_id = ai.kb_id;
+    slot.booking = ai.booking;
+    let slot = Arc::new(slot);
     state.calls.insert(slot.clone());
 
     if !simulated {
@@ -626,7 +621,7 @@ pub(crate) fn check_concurrency(
     Ok(())
 }
 
-async fn dial(
+pub(crate) async fn dial(
     state: &AppState,
     slot: &CallSlot,
     to: &str,
@@ -945,6 +940,22 @@ pub async fn run_media(state: AppState, slot: Arc<CallSlot>, socket: WebSocket) 
         CallPlan::Inbound(plan) => {
             let plan = plan.clone();
             super::inbound::run(&state, &slot, plan, media).await;
+            detach(&slot, reader, writer).await;
+        }
+        CallPlan::Leg(leg) => {
+            let handoff = leg
+                .handoff
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let sent = handoff.is_some_and(|tx| tx.send((media, done_tx)).is_ok());
+            if sent {
+                // Until the session using this leg is done with it.
+                let _ = done_rx.await;
+            } else {
+                tracing::warn!(call = %slot.id, "leg connected with nobody waiting; closing");
+            }
             detach(&slot, reader, writer).await;
         }
     }

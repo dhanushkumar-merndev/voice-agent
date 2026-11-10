@@ -30,6 +30,8 @@ export interface CallSummary {
   handled_by: HandledBy;
   /** The last menu option the caller pressed (inbound). */
   ivr_label: string | null;
+  /** The staff member who talked to the customer. */
+  staff_name: string | null;
   /** Real cost: platform admin only. */
   cost_excl_gst?: number;
   cost_incl_gst?: number;
@@ -99,10 +101,14 @@ export interface CallDetail {
   ivr_path: IvrStep[] | null;
   /** Seconds in menus before the agent (or staff) took the call. */
   ivr_secs: number | null;
+  staff_id: string | null;
+  staff_name: string | null;
+  /** When the customer and the staff member were connected. */
+  connected_at: string | null;
   in_progress: boolean;
   transcript: {
     seq: number;
-    role: "user" | "assistant" | "tool";
+    role: "user" | "assistant" | "tool" | "staff";
     text: string;
     language: string | null;
     interrupted: boolean;
@@ -588,4 +594,82 @@ export interface AdminNumbers {
   plivo_configured: boolean;
   answer_url: string;
   hangup_url: string;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  has_phone: boolean;
+  active: boolean;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  strategy: "least_calls" | "ring_all";
+  offer_secs: number;
+  phone_ring_secs: number;
+  max_wait_secs: number;
+  direct_ring: boolean;
+  fallback: IvrAction;
+  members: TeamMember[];
+}
+
+export interface LiveStage {
+  name: "dialing" | "ringing" | "menu" | "queue" | "offered" | "ringing_staff" | "talking" | "ai" | "message" | "voicemail";
+  user_id?: string;
+  user_name?: string;
+  until_ms?: number;
+  since_ms: number;
+}
+
+export interface LiveCall {
+  call_id: string;
+  direction: CallDirection;
+  number: string;
+  name: string;
+  business_number: string | null;
+  answered_at: string | null;
+  agent_name: string | null;
+  ivr_label: string | null;
+  stage: LiveStage;
+}
+
+export interface LiveStaff {
+  user_id: string;
+  name: string;
+  online: boolean;
+  busy: "offered" | "ringing" | "on_call" | null;
+  call_id: string | null;
+  calls_today: number;
+  idle_secs: number | null;
+}
+
+export interface LiveBoard {
+  now_ms: number;
+  calls: LiveCall[];
+  staff: LiveStaff[];
+}
+
+/** A waiting call shown on a staff screen. */
+export interface DeskOffer {
+  offer_id: string;
+  call_id: string;
+  caller: string;
+  business_number: string;
+  label: string | null;
+  team: string;
+  expires_ms: number;
+  secs: number;
+}
+
+/** The person's own call, as the desk sees it. */
+export interface DeskCallState {
+  call_id: string;
+  state: "ringing_you" | "dialing_customer" | "connected" | "missed" | "ended";
+  caller?: string;
+  to?: string;
+  reason?: string;
+  /** Browser clock when the call connected (set by the desk). */
+  since_ms?: number;
 }

@@ -28,7 +28,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from "@/components/ui/textarea";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
-import type { Agent, IvrAction, IvrMenu, IvrOption, Options } from "@/lib/types";
+import type { Agent, IvrAction, IvrMenu, IvrOption, Options, Team } from "@/lib/types";
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "*", "#"];
 
@@ -224,6 +224,7 @@ export default function IvrPage() {
   const { me } = useMe();
   const menus = useApi<{ menus: IvrMenu[] }>("ivr-menus");
   const agents = useApi<{ agents: Agent[] }>("agents");
+  const teams = useApi<{ teams: Team[] }>(me?.org.features.staff_calling ? "teams" : null);
   const options = useApi<Options>("options");
   const [editing, setEditing] = useState<Draft | null>(null);
   const [deleting, setDeleting] = useState<IvrMenu | null>(null);
@@ -233,7 +234,7 @@ export default function IvrPage() {
   const targets: Targets = {
     menus: menus.data?.menus ?? [],
     agents: agents.data?.agents ?? [],
-    teams: [],
+    teams: teams.data?.teams ?? [],
   };
   const languages = options.data?.languages.map((l) => l.code).filter((c) => c !== "auto") ?? ["en-IN"];
 

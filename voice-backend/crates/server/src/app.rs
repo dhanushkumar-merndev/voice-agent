@@ -26,7 +26,9 @@ const API_TIMEOUT: Duration = Duration::from_secs(45);
 use crate::{
     error::ApiError,
     middleware::{authenticate, track_http},
-    routes::{admin, agents, api_keys, auth, billing, calls, health, ivr, kb, plivo, stats, users},
+    routes::{
+        admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, plivo, stats, users,
+    },
     state::AppState,
 };
 
@@ -92,6 +94,14 @@ pub fn build_router(state: AppState) -> Router {
                 .put(ivr::update_menu)
                 .delete(ivr::delete_menu),
         )
+        .route("/v1/desk/ticket", post(desk::ticket))
+        .route("/v1/desk/calls", post(desk::click_to_call))
+        .route("/v1/live", get(desk::live))
+        .route("/v1/teams", get(desk::list_teams).post(desk::create_team))
+        .route(
+            "/v1/teams/{id}",
+            put(desk::update_team).delete(desk::delete_team),
+        )
         .route("/v1/billing", get(billing::summary))
         .route("/v1/billing/ledger", get(billing::ledger))
         .route("/v1/billing/statement.csv", get(billing::statement))
@@ -154,13 +164,19 @@ pub fn build_router(state: AppState) -> Router {
         .route_layer(from_fn_with_state(state.clone(), authenticate));
 
     // No credentials: sign-in is rate-limited per username instead.
-    let public = Router::new().route("/v1/auth/login", post(auth::login));
+    let public = Router::new()
+        .route("/v1/auth/login", post(auth::login))
+        // Authenticated by a one-time ticket from /v1/desk/ticket.
+        .route("/desk/ws", get(desk::ws));
 
     let plivo = Router::new()
         .route("/plivo/answer/{id}", post(plivo::answer))
         .route("/plivo/ring/{id}", post(plivo::ring))
         .route("/plivo/hangup/{id}", post(plivo::hangup))
         .route("/plivo/inbound", post(plivo::inbound))
+        .route("/plivo/leg/answer/{id}", post(plivo::leg_answer))
+        .route("/plivo/leg/ring/{id}", post(plivo::leg_ring))
+        .route("/plivo/leg/hangup/{id}", post(plivo::leg_hangup))
         .route("/plivo/inbound-hangup", post(plivo::inbound_hangup))
         .route("/plivo/recording/{id}", post(plivo::recording))
         .route("/plivo/stream-status/{id}", post(plivo::stream_status))

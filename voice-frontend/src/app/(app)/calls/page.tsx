@@ -114,7 +114,7 @@ export default function CallsPage() {
                 <TableRow>
                   <TableHead className="pl-4">Status</TableHead>
                   <TableHead>Customer</TableHead>
-                  <TableHead className="hidden md:table-cell">Agent</TableHead>
+                  <TableHead className="hidden md:table-cell">Handled by</TableHead>
                   <TableHead className="hidden lg:table-cell">Language</TableHead>
                   <TableHead>Interest</TableHead>
                   <TableHead className="text-right">Length</TableHead>
@@ -144,7 +144,13 @@ export default function CallsPage() {
                       </div>
                     </TableCell>
                     <TableCell className="hidden md:table-cell">
-                      {c.handled_by === "ivr" ? <span className="text-muted-foreground">IVR only</span> : (c.agent_name ?? <span className="text-muted-foreground">—</span>)}
+                      {c.handled_by === "ivr" ? (
+                        <span className="text-muted-foreground">IVR only</span>
+                      ) : c.handled_by === "staff" ? (
+                        (c.staff_name ?? "Staff")
+                      ) : (
+                        (c.agent_name ?? <span className="text-muted-foreground">—</span>)
+                      )}
                     </TableCell>
                     <TableCell className="hidden lg:table-cell">{languageName(c.detected_language ?? c.language)}</TableCell>
                     <TableCell>

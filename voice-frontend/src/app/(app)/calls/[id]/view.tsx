@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { CalendarCheckIcon, DownloadIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
+import { CalendarCheckIcon, DownloadIcon, HeadsetIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { TurnLatencyChart } from "@/components/charts";
@@ -81,7 +81,16 @@ export function CallView({ id }: { id: string }) {
             <span className="tabular-nums">{mask(c.to)}</span>
             <span>·</span>
             <span>{dateTime(c.created_at)}</span>
-            {c.agent_name && (
+            {c.staff_name && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <HeadsetIcon className="size-3.5" />
+                  {c.staff_name}
+                </span>
+              </>
+            )}
+            {c.agent_name && c.handled_by !== "staff" && (
               <>
                 <span>·</span>
                 <Link className="underline" href={`/agents/${c.agent_id}`}>
@@ -122,7 +131,11 @@ export function CallView({ id }: { id: string }) {
       <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Fact label="Length" value={duration(c.duration_secs)} sub={humanize(c.end_reason)} />
         <Fact label="Charge" value={c.charge.total === null ? "—" : rupees(c.charge.total)} sub={chargeSub(c)} />
-        <Fact label="Response time" value={ms(c.latency.voice_to_voice_ms.p50)} sub={`median · p95 ${ms(c.latency.voice_to_voice_ms.p95)}`} />
+        {c.handled_by === "staff" ? (
+          <Fact label="Talked with" value={c.staff_name ?? "Staff"} sub={c.connected_at ? `connected ${time(c.connected_at)}` : undefined} />
+        ) : (
+          <Fact label="Response time" value={ms(c.latency.voice_to_voice_ms.p50)} sub={`median · p95 ${ms(c.latency.voice_to_voice_ms.p95)}`} />
+        )}
         <Fact label="Language" value={languageName(c.detected_language ?? c.language)} sub={c.voice ?? undefined} />
       </div>
 
@@ -175,9 +188,10 @@ export function CallView({ id }: { id: string }) {
         </div>
       </div>
 
-      <Card className="mt-4">
-        <CardHeader>
-          <CardTitle>Response time per turn</CardTitle>
+      {c.handled_by !== "staff" && (
+        <Card className="mt-4">
+          <CardHeader>
+            <CardTitle>Response time per turn</CardTitle>
           <CardDescription>Caller stops speaking → first agent audio sent</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 lg:grid-cols-[1fr_20rem]">
@@ -203,6 +217,7 @@ export function CallView({ id }: { id: string }) {
           </Table>
         </CardContent>
       </Card>
+      )}
     </>
   );
 }
@@ -220,7 +235,7 @@ function IvrPath({ c }: { c: CallDetail }) {
       <CardHeader>
         <CardTitle>Incoming call</CardTitle>
         <CardDescription>
-          Handled by {HANDLED[c.handled_by]}
+          Handled by {c.handled_by === "staff" && c.staff_name ? c.staff_name : HANDLED[c.handled_by]}
           {c.ivr_secs !== null && c.ivr_secs > 0 && ` · ${duration(c.ivr_secs)} in menus`}
         </CardDescription>
       </CardHeader>
@@ -262,7 +277,8 @@ function Transcript({ c }: { c: CallDetail }) {
   return (
     <ol className="grid gap-3">
       {turns.map((t) => {
-        const agent = t.role === "assistant";
+        const agent = t.role === "assistant" || t.role === "staff";
+        const who = t.role === "staff" ? (c.staff_name ?? "Staff") : agent ? "Agent" : c.handled_by === "staff" ? "Customer" : "Caller";
         return (
           <li key={t.seq} className={cn("flex", agent ? "justify-start" : "justify-end")}>
             <div className={cn("max-w-[85%] rounded-2xl px-3.5 py-2 text-sm", agent ? "rounded-tl-sm bg-muted" : "rounded-tr-sm bg-primary text-primary-foreground")}>
@@ -271,7 +287,7 @@ function Transcript({ c }: { c: CallDetail }) {
                 {t.interrupted && <span className="ml-1 opacity-60">— interrupted</span>}
               </p>
               <p className={cn("mt-1 text-[11px]", agent ? "text-muted-foreground" : "text-primary-foreground/70")}>
-                {agent ? "Agent" : "Caller"} · {time(t.at)}
+                {who} · {time(t.at)}
                 {t.language && t.language !== "en-IN" ? ` · ${languageName(t.language)}` : ""}
               </p>
               {t.live_text && t.live_text !== t.text && (

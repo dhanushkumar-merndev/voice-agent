@@ -499,7 +499,7 @@ pub async fn take_voicemail(
 }
 
 /// Whether a μ-law frame holds more than background noise.
-fn loud(frame: &[u8]) -> bool {
+pub(crate) fn loud(frame: &[u8]) -> bool {
     if frame.is_empty() {
         return false;
     }

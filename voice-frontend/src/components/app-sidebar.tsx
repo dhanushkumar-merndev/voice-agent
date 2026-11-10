@@ -4,6 +4,7 @@ import { Suspense, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  ActivityIcon,
   BookOpenIcon,
   BotIcon,
   Building2Icon,
@@ -57,6 +58,7 @@ interface NavItem {
 const WORK: NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboardIcon },
   { href: "/calls", label: "Calls", icon: PhoneCallIcon },
+  { href: "/live", label: "Live", icon: ActivityIcon, show: (me) => !!me?.org.features.staff_calling || !!me?.org.features.ivr },
   { href: "/agents", label: "Agents", icon: BotIcon },
   { href: "/knowledge", label: "Knowledge bases", icon: BookOpenIcon },
   { href: "/ivr", label: "IVR menus", icon: ListTreeIcon, show: canManage },

@@ -83,7 +83,7 @@ check(r.status === 200 && r.json?.platform === true && Array.isArray(r.json?.org
 const signedIn = cookie;
 
 // --- pages ---------------------------------------------------------------------
-for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge", "/team", "/settings/api", "/admin/orgs", "/billing", "/admin/billing", "/ivr", "/numbers", "/admin/numbers"]) {
+for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge", "/team", "/settings/api", "/admin/orgs", "/billing", "/admin/billing", "/ivr", "/numbers", "/admin/numbers", "/live"]) {
   r = await req("GET", p);
   check(r.status === 200, `page ${p} renders`, String(r.status));
 }
@@ -256,6 +256,66 @@ r = await req("PUT", `/api/v1/numbers/${numberId}`, { body: { route: { type: "me
 check(r.status === 400, "a route to an unknown menu is refused");
 r = await req("DELETE", `/api/v1/ivr-menus/${menu}`);
 check(r.status === 409, "a menu in use cannot be deleted");
+
+// --- staff calling: teams, desk presence, live board ----------------------------------
+r = await req("GET", "/api/v1/users");
+const someone = r.json.users.find((u) => u.active);
+r = await req("POST", "/api/v1/teams", {
+  body: { name: "e2e team", offer_secs: 5, member_ids: someone ? [someone.id] : [], fallback: { type: "message", text: "Sorry, everyone is busy." } },
+});
+check(r.status === 201 && r.json.strategy === "least_calls" && r.json.offer_secs === 5, "call team created with defaults", r.text);
+const team = r.json.id;
+check(r.json.members.length === (someone ? 1 : 0), "team members saved");
+r = await req("POST", "/api/v1/teams", { body: { name: "bad", fallback: { type: "team", id: team } } });
+check(r.status === 400, "a team cannot fall back to another team");
+r = await req("POST", "/api/v1/teams", { body: { name: "bad", offer_secs: 1 } });
+check(r.status === 400, "offer time below 3 s is refused");
+r = await req("PUT", `/api/v1/teams/${team}`, { body: { name: "e2e team", strategy: "ring_all", offer_secs: 8, member_ids: [] } });
+check(r.status === 200 && r.json.strategy === "ring_all" && r.json.members.length === 0, "team updated", r.text);
+r = await req("GET", "/api/v1/teams");
+check(r.status === 200 && r.json.teams.some((t) => t.id === team), "teams list");
+r = await req("PUT", `/api/v1/numbers/${numberId}`, { body: { route: { type: "team", id: team } } });
+check(r.status === 200 && r.json.route?.type === "team", "number routed to the team", r.text);
+r = await req("DELETE", `/api/v1/teams/${team}`);
+check(r.status === 409, "a team in use cannot be deleted");
+r = await req("PUT", `/api/v1/numbers/${numberId}`, { body: { route: { type: "menu", id: menu } } });
+
+r = await req("POST", "/api/v1/desk/ticket");
+check(r.status === 200 && typeof r.json?.ticket === "string" && r.json.url.includes("/desk/ws?ticket="), "desk ticket issued", r.text);
+const wsUrl = new URL(r.json.url);
+const wsBase = process.env.DESK_WS_BASE ?? "ws://127.0.0.1:8080";
+const desk = await new Promise((resolve) => {
+  const seen = [];
+  const ws = new WebSocket(`${wsBase}${wsUrl.pathname}${wsUrl.search}`);
+  const done = (ok) => {
+    clearTimeout(t);
+    resolve({ ok, seen, ws });
+  };
+  const t = setTimeout(() => done(false), 5000);
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(String(ev.data));
+    seen.push(m.type);
+    if (m.type === "hello") ws.send(JSON.stringify({ type: "online", online: true }));
+    if (m.type === "state" && m.online) done(true);
+  };
+  ws.onerror = () => done(false);
+});
+check(desk.ok && desk.seen[0] === "hello", "desk WebSocket: hello, then Online", desk.seen.join(","));
+r = await req("GET", "/api/v1/live");
+const me2 = (await req("GET", "/api/v1/me")).json;
+check(r.status === 200 && Array.isArray(r.json?.calls) && r.json.staff.some((s) => s.user_id === me2.user?.id && s.online), "live board shows this person Online", r.text?.slice(0, 200));
+desk.ws.close();
+r = await req("POST", "/api/v1/desk/ticket");
+const reused = await new Promise((resolve) => {
+  const ws = new WebSocket(`${wsBase}${wsUrl.pathname}${wsUrl.search}`);
+  ws.onopen = () => resolve("opened");
+  ws.onerror = () => resolve("refused");
+  setTimeout(() => resolve("timeout"), 5000);
+});
+check(reused !== "opened", "a desk ticket works only once", reused);
+r = await req("DELETE", `/api/v1/teams/${team}`);
+check(r.status === 204, "team deleted");
+
 r = await req("GET", "/api/v1/calls?direction=inbound&limit=5");
 check(r.status === 200 && r.json.calls.every((c) => c.direction === "inbound"), "calls filter by direction");
 r = await req("DELETE", `/api/v1/admin/numbers/${numberId}`);

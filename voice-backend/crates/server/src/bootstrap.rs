@@ -177,7 +177,7 @@ pub async fn build_state(
             http.clone(),
             id,
             token.expose(),
-            "https://api.plivo.com",
+            &config.plivo.api_base,
         )),
         _ => None,
     };
@@ -218,6 +218,7 @@ pub async fn build_state(
         call_limiter: Arc::new(RateLimiter::keyed(Quota::per_minute(per_minute))),
         auth: Arc::new(crate::services::auth::AuthService::new()),
         booking,
+        desk: Arc::default(),
     }
 }
 

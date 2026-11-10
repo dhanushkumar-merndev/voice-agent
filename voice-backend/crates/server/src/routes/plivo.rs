@@ -11,10 +11,7 @@ use axum::{
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use std::{
-    sync::{atomic::AtomicBool, Arc, Mutex},
-    time::Instant,
-};
+use std::sync::{Arc, Mutex};
 
 use common::{ids::CallId, mask::mask_phone, AppError, ErrorCode};
 use serde::Deserialize;
@@ -26,7 +23,7 @@ use crate::{
     error::{ApiError, ApiResult},
     services::{
         auth, billing, calls, crm, inbound, ivr, postcall,
-        registry::{CallPlan, CallSlot, InboundPlan},
+        registry::{CallPlan, CallSlot, InboundPlan, Stage},
         util::stream_token,
     },
     state::AppState,
@@ -242,6 +239,121 @@ async fn call_ended(state: &AppState, id: CallId, form: &Form) -> Result<(), App
     Ok(())
 }
 
+/// The leg and its call, if the leg is still known.
+fn leg_of(state: &AppState, leg: CallId) -> Option<(Arc<CallSlot>, CallId)> {
+    let slot = state.calls.get(leg)?;
+    let parent = match &slot.plan {
+        CallPlan::Leg(l) => l.parent,
+        _ => return None,
+    };
+    Some((slot, parent))
+}
+
+/// `POST /plivo/leg/answer/{leg}`: a staff member picked up their mobile;
+/// connect its audio stream.
+pub async fn leg_answer(
+    State(state): State<AppState>,
+    Path(id): Path<CallId>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let form = verify(&state, &uri, &headers, &body)?;
+    let Some((slot, _)) = leg_of(&state, id) else {
+        return Ok(xml_response(xml::hangup()));
+    };
+    if let Some(uuid) = form.get("CallUUID") {
+        slot.set_plivo_uuid(uuid);
+    }
+    sqlx::query(
+        "UPDATE call_legs SET status = 'answered', answered_at = now(), plivo_call_uuid = COALESCE($2, plivo_call_uuid) WHERE id = $1",
+    )
+    .bind(id.0)
+    .bind(form.get("CallUUID"))
+    .execute(&state.db)
+    .await
+    .map_err(AppError::from)?;
+    let ws = calls::stream_url(&state, id);
+    let status_cb = format!("{}/plivo/stream-status/{id}", state.config.public_base_url);
+    Ok(xml_response(xml::stream_answer(
+        &ws,
+        &status_cb,
+        3600 + 120,
+    )))
+}
+
+/// `POST /plivo/leg/ring/{leg}`: the staff mobile is ringing.
+pub async fn leg_ring(
+    State(state): State<AppState>,
+    Path(id): Path<CallId>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let form = verify(&state, &uri, &headers, &body)?;
+    if let Some((slot, _)) = leg_of(&state, id) {
+        if let Some(uuid) = form.get("CallUUID") {
+            slot.set_plivo_uuid(uuid);
+        }
+    }
+    sqlx::query("UPDATE call_legs SET status = 'ringing', plivo_call_uuid = COALESCE($2, plivo_call_uuid) WHERE id = $1 AND status = 'dialing'")
+        .bind(id.0)
+        .bind(form.get("CallUUID"))
+        .execute(&state.db)
+        .await
+        .map_err(AppError::from)?;
+    Ok(StatusCode::OK)
+}
+
+/// `POST /plivo/leg/hangup/{leg}`: the staff mobile call ended. Unanswered,
+/// the leg is dropped at once so the queue moves on.
+pub async fn leg_hangup(
+    State(state): State<AppState>,
+    Path(id): Path<CallId>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let form = verify(&state, &uri, &headers, &body)?;
+    let status = match final_status(form.get("CallStatus")) {
+        "no_answer" => "no_answer",
+        "busy" => "busy",
+        "completed" => "completed",
+        _ => "failed",
+    };
+    let duration: Option<i32> = form.get("Duration").and_then(|d| d.parse().ok());
+    let parent: Option<(uuid::Uuid,)> = sqlx::query_as(
+        "UPDATE call_legs SET status = $2, ended_at = COALESCE(ended_at, now()), duration_secs = COALESCE($3, duration_secs), \
+           plivo_call_uuid = COALESCE(plivo_call_uuid, $4) WHERE id = $1 RETURNING call_id",
+    )
+    .bind(id.0)
+    .bind(status)
+    .bind(duration)
+    .bind(form.get("CallUUID"))
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::from)?;
+    let streaming = state
+        .calls
+        .get(id)
+        .is_some_and(|slot| slot.streaming.load(std::sync::atomic::Ordering::Relaxed));
+    if !streaming {
+        state.calls.remove(id);
+    }
+    if let (Some((call,)), Some(uuid)) = (parent, form.get("CallUUID")) {
+        if duration.is_some_and(|d| d > 0) {
+            tokio::spawn(postcall::fetch_leg_cost(
+                state.clone(),
+                id,
+                CallId(call),
+                uuid.to_owned(),
+            ));
+        }
+    }
+    tracing::info!(leg = %id, %status, "staff leg ended (plivo)");
+    Ok(StatusCode::OK)
+}
+
 /// Plivo sends numbers without `+` (`918012345678`).
 fn e164(raw: &str) -> String {
     let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
@@ -334,25 +446,20 @@ async fn take_inbound(
     .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
-    let slot = Arc::new(CallSlot {
+    let mut slot = CallSlot::new(
         id,
         tenant,
-        kb_id: None,
-        plan: CallPlan::Inbound(InboundPlan {
+        CallPlan::Inbound(InboundPlan {
             business_number: number.to_owned(),
             caller: caller.to_owned(),
             route,
         }),
-        booking: false,
-        max_duration_secs: max,
-        simulated: false,
-        created: Instant::now(),
-        plivo_uuid: Mutex::new(Some(uuid.to_owned())),
-        request_uuid: Mutex::new(None),
-        prewarmed: tokio::sync::Mutex::new(None),
-        commands: Mutex::new(None),
-        streaming: AtomicBool::new(false),
-    });
+        max,
+        false,
+    );
+    slot.plivo_uuid = Mutex::new(Some(uuid.to_owned()));
+    slot.stage = Mutex::new(Stage::now("menu"));
+    let slot = Arc::new(slot);
     state.calls.insert(slot);
     if let Some(plivo) = state.plivo.clone() {
         let uuid = uuid.to_owned();

@@ -212,6 +212,9 @@ pub struct PlivoConfig {
     pub auth_token: Option<Secret>,
     /// `PLIVO_FROM_NUMBER`, the caller ID for outbound calls.
     pub from_number: Option<String>,
+    /// `PLIVO_API_BASE`, normally `https://api.plivo.com` (tests point it
+    /// at a local fake).
+    pub api_base: String,
 }
 
 /// The platform owner's first sign-in. Used only while no super admin exists.
@@ -466,6 +469,7 @@ impl Config {
                 auth_id: env.optional("PLIVO_AUTH_ID"),
                 auth_token: env.optional("PLIVO_AUTH_TOKEN").map(Secret::new),
                 from_number: env.optional("PLIVO_FROM_NUMBER"),
+                api_base: env.string_or("PLIVO_API_BASE", "https://api.plivo.com"),
             },
             admin: AdminConfig {
                 username: env

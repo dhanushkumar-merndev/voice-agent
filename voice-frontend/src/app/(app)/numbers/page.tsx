@@ -15,7 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
-import type { Agent, IvrAction, IvrMenu, PhoneNumber } from "@/lib/types";
+import type { Agent, IvrAction, IvrMenu, PhoneNumber, Team } from "@/lib/types";
 
 function RouteDialog({ number, onClose, onSaved, targets }: { number: PhoneNumber | null; onClose: () => void; onSaved: () => void; targets: Targets }) {
   const [label, setLabel] = useState("");
@@ -84,11 +84,12 @@ export default function NumbersPage() {
   const numbers = useApi<{ numbers: PhoneNumber[] }>("numbers");
   const menus = useApi<{ menus: IvrMenu[] }>("ivr-menus");
   const agents = useApi<{ agents: Agent[] }>("agents");
+  const teams = useApi<{ teams: Team[] }>(me?.org.features.staff_calling ? "teams" : null);
   const [editing, setEditing] = useState<PhoneNumber | null>(null);
 
   if (me && !canManage(me)) return <ErrorAlert error="Only admins can change phone numbers." title="Not available" />;
 
-  const targets: Targets = { menus: menus.data?.menus ?? [], agents: agents.data?.agents ?? [], teams: [] };
+  const targets: Targets = { menus: menus.data?.menus ?? [], agents: agents.data?.agents ?? [], teams: teams.data?.teams ?? [] };
 
   return (
     <>

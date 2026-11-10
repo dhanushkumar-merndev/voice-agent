@@ -509,51 +509,98 @@ pub(crate) async fn add_cost(
 /// record and stores it. The record appears a few seconds after hangup, so
 /// this retries for about a minute.
 pub async fn fetch_telephony_cost(state: AppState, call: CallId, call_uuid: String) {
-    let Some(plivo) = state.plivo.clone() else {
+    let Some((amount, billed, rate, raw)) = plivo_cost(&state, &call_uuid).await else {
+        tracing::warn!(%call, "Plivo call record had no cost after 60 s");
         return;
     };
+    // Staff mobile legs of the call are added on top.
+    let result = sqlx::query(
+        "UPDATE calls SET telephony_cost_inr = $2 + COALESCE((SELECT sum(telephony_cost_inr) FROM call_legs WHERE call_id = $1), 0), \
+         telephony_billed_secs = $3, telephony_rate_inr_per_min = $4 WHERE id = $1",
+    )
+    .bind(call.0)
+    .bind(amount)
+    .bind(billed)
+    .bind(rate)
+    .execute(&state.db)
+    .await;
+    match result {
+        Ok(_) => {
+            record_cost("telephony", "plivo", amount);
+            tracing::info!(%call, inr = amount, plivo_amount = raw, billed_secs = ?billed, "telephony cost stored");
+        }
+        Err(e) => tracing::warn!(%call, error = %e, "could not store telephony cost"),
+    }
+}
+
+/// A staff mobile leg's phone charge: stored on the leg and added to its
+/// call's phone cost.
+pub async fn fetch_leg_cost(state: AppState, leg: CallId, call: CallId, call_uuid: String) {
+    let Some((amount, _, _, _)) = plivo_cost(&state, &call_uuid).await else {
+        return;
+    };
+    let result = async {
+        let mut tx = state.db.begin().await?;
+        sqlx::query("UPDATE call_legs SET telephony_cost_inr = $2 WHERE id = $1 AND telephony_cost_inr IS NULL")
+            .bind(leg.0)
+            .bind(amount)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE calls SET telephony_cost_inr = COALESCE(telephony_cost_inr, 0) + $2 WHERE id = $1")
+            .bind(call.0)
+            .bind(amount)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
+    }
+    .await;
+    match result {
+        Ok(()) => {
+            record_cost("telephony", "plivo", amount);
+            tracing::info!(%call, %leg, inr = amount, "staff leg cost stored");
+        }
+        Err(e) => tracing::warn!(%call, error = %e, "could not store staff leg cost"),
+    }
+}
+
+/// Plivo's charge for a finished call, in rupees: (amount, billed seconds,
+/// rate per minute, amount in Plivo's currency). Retries for about a minute.
+async fn plivo_cost(
+    state: &AppState,
+    call_uuid: &str,
+) -> Option<(f64, Option<i32>, Option<f64>, f64)> {
+    let plivo = state.plivo.clone()?;
     for delay in [3u64, 7, 15, 35] {
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-        let detail = match plivo.call_detail(&call_uuid).await {
+        let detail = match plivo.call_detail(call_uuid).await {
             Ok(Some(d)) => d,
             Ok(None) => continue,
             Err(e) => {
-                tracing::debug!(%call, error = %e, "call detail not available yet");
+                tracing::debug!(error = %e, "call detail not available yet");
                 continue;
             }
         };
-        let amount = detail
+        let Some(raw) = detail
             .total_amount
             .as_deref()
-            .and_then(|a| a.parse::<f64>().ok());
-        let Some(raw) = amount else { continue };
+            .and_then(|a| a.parse::<f64>().ok())
+        else {
+            continue;
+        };
         let rates = &state.assets.pricing.telephony;
-        let amount = rates.plivo_to_inr(raw);
         let rate = detail
             .total_rate
             .as_deref()
             .and_then(|r| r.parse::<f64>().ok())
             .map(|r| rates.plivo_to_inr(r));
-        let result = sqlx::query(
-            "UPDATE calls SET telephony_cost_inr = $2, telephony_billed_secs = $3, \
-             telephony_rate_inr_per_min = $4 WHERE id = $1",
-        )
-        .bind(call.0)
-        .bind(amount)
-        .bind(detail.billed_duration.map(|s| s as i32))
-        .bind(rate)
-        .execute(&state.db)
-        .await;
-        match result {
-            Ok(_) => {
-                record_cost("telephony", "plivo", amount);
-                tracing::info!(%call, inr = amount, plivo_amount = raw, currency = %rates.plivo_currency, billed_secs = ?detail.billed_duration, "telephony cost stored");
-            }
-            Err(e) => tracing::warn!(%call, error = %e, "could not store telephony cost"),
-        }
-        return;
+        return Some((
+            rates.plivo_to_inr(raw),
+            detail.billed_duration.map(|s| s as i32),
+            rate,
+            raw,
+        ));
     }
-    tracing::warn!(%call, "Plivo call record had no cost after 60 s");
+    None
 }
 
 /// Parses model output into [`ExtractedFields`], tolerating code fences
