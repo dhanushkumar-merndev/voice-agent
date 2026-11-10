@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use common::{ids::DEFAULT_TENANT, AppError};
+use common::{ids::TenantId, AppError};
 use pipeline::prompt::fence;
 use providers::llm::{ChatMessage, ChatRequest, LlmEndpoint, Role};
 use serde::{Deserialize, Serialize};
@@ -71,7 +71,11 @@ SUMMARY: one short sentence on what you changed\n\
 the whole new prompt";
 
 /// Asks the LLM for an edited prompt.
-pub async fn edit(state: &AppState, req: EditRequest) -> Result<EditResult, AppError> {
+pub async fn edit(
+    state: &AppState,
+    tenant: TenantId,
+    req: EditRequest,
+) -> Result<EditResult, AppError> {
     let prompt = req.prompt.replace("\r\n", "\n").trim().to_owned();
     let instruction = req.instruction.trim().to_owned();
     if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
@@ -123,7 +127,7 @@ pub async fn edit(state: &AppState, req: EditRequest) -> Result<EditResult, AppE
     // Billed whatever happens next: the model already answered.
     spend::record(
         &state.db,
-        DEFAULT_TENANT,
+        tenant,
         SpendKind::PromptEdit,
         &endpoint.model,
         completion.usage.prompt_tokens + completion.usage.completion_tokens,

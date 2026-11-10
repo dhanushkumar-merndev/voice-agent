@@ -13,11 +13,13 @@ use telephony::PlivoClient;
 
 use crate::{
     lifecycle::Lifecycle,
-    services::{booking::Booking, lines::LineCache, registry::CallRegistry},
+    services::{auth::SharedAuth, booking::Booking, lines::LineCache, registry::CallRegistry},
 };
 
 /// Direct (unkeyed) rate limiter.
 pub type Limiter = RateLimiter<NotKeyed, InMemoryState, DefaultClock>;
+/// Rate limiter with one bucket per organisation.
+pub type OrgLimiter = governor::DefaultKeyedRateLimiter<common::ids::TenantId>;
 
 /// STT, TTS and LLM implementations chosen by `PROVIDER_MODE`.
 #[derive(Clone)]
@@ -63,8 +65,10 @@ pub struct AppState {
     pub lines: Arc<LineCache>,
     /// Pipeline tunables.
     pub pipeline: Arc<PipelineSettings>,
-    /// Rate limit for `POST /v1/calls`.
-    pub call_limiter: Arc<Limiter>,
+    /// Rate limit for placing calls, per organisation.
+    pub call_limiter: Arc<OrgLimiter>,
+    /// Sign-in, API keys and organisation lookups.
+    pub auth: SharedAuth,
     /// Appointment slots (`config/booking.toml`); `None` if it is invalid.
     pub booking: Option<Arc<Booking>>,
 }

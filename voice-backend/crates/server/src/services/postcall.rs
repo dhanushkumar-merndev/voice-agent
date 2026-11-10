@@ -3,15 +3,12 @@
 
 use std::time::Duration;
 
-use common::{
-    config::Retranscribe,
-    ids::{CallId, TenantId, DEFAULT_TENANT},
-    metric_names, AppError,
-};
+use common::{config::Retranscribe, ids::CallId, metric_names, AppError};
 use pipeline::CallOutcome;
 use providers::llm::{ChatMessage, ChatRequest, LlmEndpoint, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::{
     agents::{self, LeadField},
@@ -108,6 +105,7 @@ pub async fn finalize(state: &AppState, slot: &CallSlot, outcome: CallOutcome) {
         };
         let state = state.clone();
         let id = slot.id;
+        let tenant = slot.tenant;
         tokio::spawn(async move {
             retranscribe(&state, id, clips).await;
             if let Err(e) = extract(&state, id).await {
@@ -116,7 +114,7 @@ pub async fn finalize(state: &AppState, slot: &CallSlot, outcome: CallOutcome) {
             // Before the review: the telecaller's next call waits on this.
             super::crm::report_result(&state, id, true).await;
             if state.config.llm.review_calls {
-                if let Err(e) = super::training::review(&state, DEFAULT_TENANT, id, None).await {
+                if let Err(e) = super::training::review(&state, tenant, id, None).await {
                     tracing::warn!(call = %id, error = %e, "call review failed");
                 }
             }
@@ -582,14 +580,7 @@ pub async fn recording_fallback(state: AppState, call: CallId, call_uuid: String
             Ok(list) => {
                 if let Some(r) = list.into_iter().next() {
                     tracing::info!(%call, "recording callback missing; fetching recording from Plivo");
-                    store_recording(
-                        state,
-                        DEFAULT_TENANT,
-                        call,
-                        r.recording_url,
-                        Some(r.recording_id),
-                    )
-                    .await;
+                    store_recording(state, call, r.recording_url, Some(r.recording_id)).await;
                     return;
                 }
             }
@@ -602,7 +593,6 @@ pub async fn recording_fallback(state: AppState, call: CallId, call_uuid: String
 /// Downloads a Plivo recording into our storage, then deletes it from Plivo.
 pub async fn store_recording(
     state: AppState,
-    tenant: TenantId,
     call: CallId,
     record_url: String,
     recording_id: Option<String>,
@@ -626,6 +616,22 @@ pub async fn store_recording(
         tracing::error!(%call, "giving up on recording download");
         return;
     };
+    let tenant: Uuid =
+        match sqlx::query_as::<_, (Uuid,)>("SELECT tenant_id FROM calls WHERE id = $1")
+            .bind(call.0)
+            .fetch_optional(&state.db)
+            .await
+        {
+            Ok(Some((t,))) => t,
+            Ok(None) => {
+                tracing::error!(%call, "recording for a call that does not exist");
+                return;
+            }
+            Err(e) => {
+                tracing::error!(%call, error = %e, "could not look up the call's organisation");
+                return;
+            }
+        };
     let key = format!("tenants/{tenant}/calls/{call}.mp3");
     if let Err(e) = state.storage.put(&key, audio.to_vec(), "audio/mpeg").await {
         tracing::error!(%call, error = %e, "could not store recording");

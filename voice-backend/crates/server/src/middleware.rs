@@ -1,40 +1,62 @@
-//! Request middleware: API-key auth and HTTP metrics.
+//! Request middleware: authentication, permissions and HTTP metrics.
 
 use std::time::Instant;
 
 use axum::{
     extract::{MatchedPath, Request, State},
+    http::Method,
     middleware::Next,
     response::Response,
 };
 use common::{metric_names, AppError, ErrorCode};
-use subtle::ConstantTimeEq;
 
-use crate::{error::ApiError, state::AppState};
+use crate::{error::ApiError, services::auth, state::AppState};
 
-/// Header carrying the static API key.
+/// Header carrying an API key (root or organisation key).
 pub const API_KEY_HEADER: &str = "x-api-key";
 
-/// Rejects requests without the configured `X-API-Key` (constant-time compare).
-pub async fn require_api_key(
+/// Authenticates `/v1` requests and checks the route's permission.
+///
+/// Accepts `X-API-Key: <key>` or `Authorization: Bearer <token or key>`.
+/// The resolved [`Principal`] is stored in the request extensions, where
+/// handlers take it as an extractor. Suspended organisations can still
+/// read their data but cannot change anything.
+pub async fn authenticate(
     State(state): State<AppState>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let provided = req
-        .headers()
-        .get(API_KEY_HEADER)
-        .map(|v| v.as_bytes())
-        .unwrap_or_default();
-    let expected = state.config.api_key.expose().as_bytes();
-    if bool::from(provided.ct_eq(expected)) {
-        Ok(next.run(req).await)
-    } else {
-        Err(ApiError(AppError::new(
-            ErrorCode::Unauthorized,
-            "missing or invalid X-API-Key header",
-        )))
+    let headers = req.headers();
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let credential = header(API_KEY_HEADER)
+        .or_else(|| {
+            header("authorization").and_then(|v| {
+                v.strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            })
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let org = header(auth::ORG_HEADER).map(str::to_owned);
+    let principal = auth::resolve(&state, &credential, org.as_deref()).await?;
+
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or_else(|| req.uri().path().to_owned(), |p| p.as_str().to_owned());
+    principal.require(auth::required_perm(req.method(), &route))?;
+    if req.method() != Method::GET && !principal.is_platform() && route != "/v1/auth/logout" {
+        let org = auth::org_info(&state, principal.tenant).await?;
+        if org.status != "active" {
+            return Err(ApiError(AppError::new(
+                ErrorCode::Forbidden,
+                "this organisation is suspended; contact the platform admin",
+            )));
+        }
     }
+    req.extensions_mut().insert(principal);
+    Ok(next.run(req).await)
 }
 
 /// Records request count and latency per matched route.

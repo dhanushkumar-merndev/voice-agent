@@ -6,7 +6,7 @@ use axum::{
     extract::{DefaultBodyLimit, Request},
     http::StatusCode,
     middleware::{from_fn, from_fn_with_state},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use common::AppError;
@@ -25,19 +25,41 @@ const API_TIMEOUT: Duration = Duration::from_secs(45);
 
 use crate::{
     error::ApiError,
-    middleware::{require_api_key, track_http},
-    routes::{agents, calls, health, kb, plivo, stats},
+    middleware::{authenticate, track_http},
+    routes::{admin, agents, api_keys, auth, calls, health, kb, plivo, stats, users},
     state::AppState,
 };
 
 /// Builds the full application router.
 ///
 /// - `/healthz`, `/readyz`, `/metrics`: unauthenticated operations endpoints.
-/// - `/v1/*`: REST API, requires `X-API-Key`.
+/// - `/v1/auth/login`: sign-in, no credentials.
+/// - `/v1/*`: REST API, needs a sign-in token or API key (`services::auth`).
 /// - `/plivo/*`: Plivo webhooks (signature-checked) and the media WebSocket (token-checked).
 pub fn build_router(state: AppState) -> Router {
     let mut api = Router::new()
         .route("/v1/ping", get(ping))
+        .route("/v1/me", get(auth::me))
+        .route("/v1/me/password", put(auth::change_password))
+        .route("/v1/auth/logout", post(auth::logout))
+        .route("/v1/users", get(users::list_users).post(users::create_user))
+        .route(
+            "/v1/users/{id}",
+            put(users::update_user).delete(users::delete_user),
+        )
+        .route(
+            "/v1/api-keys",
+            get(api_keys::list_keys).post(api_keys::create_key),
+        )
+        .route("/v1/api-keys/{id}", delete(api_keys::revoke_key))
+        .route(
+            "/v1/admin/orgs",
+            get(admin::list_orgs).post(admin::create_org),
+        )
+        .route(
+            "/v1/admin/orgs/{id}",
+            get(admin::get_org).put(admin::update_org),
+        )
         .route("/v1/calls", post(calls::create_call).get(calls::list_calls))
         .route("/v1/calls/{id}", get(calls::get_call))
         .route("/v1/calls/{id}/hangup", post(calls::hangup_call))
@@ -94,7 +116,10 @@ pub fn build_router(state: AppState) -> Router {
             StatusCode::GATEWAY_TIMEOUT,
             API_TIMEOUT,
         ))
-        .route_layer(from_fn_with_state(state.clone(), require_api_key));
+        .route_layer(from_fn_with_state(state.clone(), authenticate));
+
+    // No credentials: sign-in is rate-limited per username instead.
+    let public = Router::new().route("/v1/auth/login", post(auth::login));
 
     let plivo = Router::new()
         .route("/plivo/answer/{id}", post(plivo::answer))
@@ -112,6 +137,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(ops)
         .merge(api)
+        .merge(public)
         .merge(plivo)
         .route_layer(from_fn(track_http))
         .fallback(not_found)

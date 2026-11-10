@@ -1,6 +1,7 @@
 //! Application services behind the HTTP handlers.
 
 pub mod agents;
+pub mod auth;
 pub mod booking;
 pub mod calls;
 pub mod crm;

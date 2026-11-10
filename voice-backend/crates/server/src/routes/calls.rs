@@ -10,15 +10,13 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
-use common::{
-    ids::{CallId, DEFAULT_TENANT},
-    AppError, ErrorCode,
-};
+use common::{ids::CallId, AppError, ErrorCode};
 use pipeline::CallCommand;
 use serde_json::{json, Value};
 
 use crate::{
     error::{ApiError, ApiResult},
+    services::auth::Principal,
     services::{
         calls::{self, CreateCall},
         idempotency::{self, Begin},
@@ -36,10 +34,11 @@ fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, AppError
 /// `POST /v1/calls`: place an outbound call.
 pub async fn create_call(
     State(state): State<AppState>,
+    p: Principal,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Response> {
-    if state.call_limiter.check().is_err() {
+    if state.call_limiter.check_key(&p.tenant).is_err() {
         return Err(ApiError(AppError::new(
             ErrorCode::RateLimited,
             "too many call requests; slow down",
@@ -49,7 +48,7 @@ pub async fn create_call(
     let key = idempotency::header(&headers)?;
     let claimed = match idempotency::begin(
         &state.db,
-        common::ids::DEFAULT_TENANT,
+        p.tenant,
         "POST /v1/calls",
         key,
         &sha256_hex(&body),
@@ -59,7 +58,7 @@ pub async fn create_call(
         Begin::Replay(status, body) => return Ok((status, Json(body)).into_response()),
         Begin::Fresh(k) => k,
     };
-    match calls::create(&state, req, false).await {
+    match calls::create(&state, p.tenant, p.user_id(), req, false).await {
         Ok(slot) => {
             let body = json!({ "call_id": slot.id, "status": "queued" });
             idempotency::finish(&state.db, claimed, StatusCode::CREATED, &body).await;
@@ -73,12 +72,16 @@ pub async fn create_call(
 }
 
 /// `POST /v1/dev/sim-calls`: a call without Plivo, for `voice-sim` (APP_ENV=local only).
-pub async fn create_sim_call(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
+pub async fn create_sim_call(
+    State(state): State<AppState>,
+    p: Principal,
+    body: Bytes,
+) -> ApiResult<Response> {
     let mut req: CreateCall = parse_body(&body)?;
     if req.to.trim().is_empty() {
         req.to = "+910000000000".into();
     }
-    let slot = calls::create(&state, req, true).await?;
+    let slot = calls::create(&state, p.tenant, p.user_id(), req, true).await?;
     let body = json!({
         "call_id": slot.id,
         "stream_url": calls::stream_url(&state, slot.id),
@@ -208,11 +211,12 @@ fn stage(values: impl Iterator<Item = Option<i32>>) -> Value {
 /// `GET /v1/calls/{id}`: status, transcript, extracted fields, recording, latency, cost.
 pub async fn get_call(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<CallId>,
 ) -> ApiResult<Json<Value>> {
     let call: CallRow = sqlx::query_as("SELECT * FROM calls WHERE id = $1 AND tenant_id = $2")
         .bind(id.0)
-        .bind(common::ids::DEFAULT_TENANT.0)
+        .bind(p.tenant.0)
         .fetch_optional(&state.db)
         .await
         .map_err(AppError::from)?
@@ -384,6 +388,7 @@ struct ListRow {
 /// numbers masked to the last 4 digits.
 pub async fn list_calls(
     State(state): State<AppState>,
+    p: Principal,
     axum::extract::Query(q): axum::extract::Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
@@ -402,7 +407,7 @@ pub async fn list_calls(
            AND ($5::uuid IS NULL OR c.agent_id = $5) \
          ORDER BY c.created_at DESC LIMIT $3 OFFSET $4",
     )
-    .bind(common::ids::DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(q.status.as_deref())
     .bind(limit)
     .bind(offset)
@@ -475,6 +480,7 @@ struct CostTotals {
 /// phone charges and the number rent, before and after GST.
 pub async fn cost_summary(
     State(state): State<AppState>,
+    p: Principal,
     axum::extract::Query(q): axum::extract::Query<CostQuery>,
 ) -> ApiResult<Json<Value>> {
     let month = q.month.unwrap_or_else(|| {
@@ -502,7 +508,7 @@ pub async fn cost_summary(
            AND created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata' \
            AND created_at < (($2::date) + interval '1 month') AT TIME ZONE 'Asia/Kolkata'",
     )
-    .bind(common::ids::DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(first)
     .fetch_one(&state.db)
     .await
@@ -510,6 +516,7 @@ pub async fn cost_summary(
 
     let other = super::stats::off_call_spend(
         &state,
+        p.tenant,
         "created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata' \
          AND created_at < (($2::date) + interval '1 month') AT TIME ZONE 'Asia/Kolkata'",
         first,
@@ -557,9 +564,10 @@ pub async fn cost_summary(
 /// `POST /v1/calls/{id}/hangup`: end a call.
 pub async fn hangup_call(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<CallId>,
 ) -> ApiResult<Response> {
-    if let Some(slot) = state.calls.get(id) {
+    if let Some(slot) = state.calls.get(id).filter(|s| s.tenant == p.tenant) {
         if slot.command(CallCommand::Hangup) {
             return Ok((
                 StatusCode::ACCEPTED,
@@ -588,7 +596,7 @@ pub async fn hangup_call(
     let row: Option<(String,)> =
         sqlx::query_as("SELECT status FROM calls WHERE id = $1 AND tenant_id = $2")
             .bind(id.0)
-            .bind(common::ids::DEFAULT_TENANT.0)
+            .bind(p.tenant.0)
             .fetch_optional(&state.db)
             .await
             .map_err(AppError::from)?;
@@ -606,6 +614,7 @@ pub async fn hangup_call(
 /// background so the note becomes a suggested lesson for the agent.
 pub async fn call_feedback(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<CallId>,
     body: Bytes,
 ) -> ApiResult<Response> {
@@ -616,12 +625,12 @@ pub async fn call_feedback(
             "the call is still going; rate it after it ends",
         )));
     }
-    training::save_feedback(&state, DEFAULT_TENANT, id, &feedback).await?;
+    training::save_feedback(&state, p.tenant, id, &feedback).await?;
     let reviewing = feedback.rating < 0 || !feedback.note.trim().is_empty();
     if reviewing {
         let state = state.clone();
         tokio::spawn(async move {
-            if let Err(e) = training::review(&state, DEFAULT_TENANT, id, Some(&feedback)).await {
+            if let Err(e) = training::review(&state, p.tenant, id, Some(&feedback)).await {
                 tracing::warn!(call = %id, error = %e, "review with feedback failed");
             }
         });
@@ -637,6 +646,7 @@ pub async fn call_feedback(
 /// returns the score, mistakes and suggested lessons.
 pub async fn review_call(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<CallId>,
 ) -> ApiResult<Json<training::Review>> {
     if state.calls.get(id).is_some() {
@@ -645,7 +655,5 @@ pub async fn review_call(
             "the call is still going; review it after it ends",
         )));
     }
-    Ok(Json(
-        training::review(&state, DEFAULT_TENANT, id, None).await?,
-    ))
+    Ok(Json(training::review(&state, p.tenant, id, None).await?))
 }

@@ -113,6 +113,14 @@ impl CallRegistry {
         self.calls.len()
     }
 
+    /// Calls in flight for one organisation.
+    pub fn count_for(&self, tenant: TenantId) -> usize {
+        self.calls
+            .iter()
+            .filter(|e| e.value().tenant == tenant)
+            .count()
+    }
+
     /// `true` when no calls are in flight.
     pub fn is_empty(&self) -> bool {
         self.calls.is_empty()

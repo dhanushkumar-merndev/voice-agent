@@ -12,10 +12,14 @@ use serde::Serialize;
 pub enum ErrorCode {
     /// The request is malformed or fails validation.
     BadRequest,
-    /// Missing or wrong `X-API-Key`.
+    /// Missing, wrong or expired API key or sign-in token.
     Unauthorized,
     /// Webhook signature missing or invalid.
     InvalidSignature,
+    /// Signed in, but this role, key scope or organisation may not do this.
+    Forbidden,
+    /// The organisation's prepaid balance or credit limit does not cover the call.
+    InsufficientBalance,
     /// The resource does not exist (or belongs to another tenant).
     NotFound,
     /// The request conflicts with current state (e.g. idempotency key reuse).
@@ -43,6 +47,8 @@ impl ErrorCode {
             Self::BadRequest => 400,
             Self::Unauthorized => 401,
             Self::InvalidSignature => 403,
+            Self::Forbidden => 403,
+            Self::InsufficientBalance => 402,
             Self::NotFound => 404,
             Self::Conflict => 409,
             Self::PayloadTooLarge => 413,
@@ -61,6 +67,8 @@ impl ErrorCode {
             Self::BadRequest => "bad_request",
             Self::Unauthorized => "unauthorized",
             Self::InvalidSignature => "invalid_signature",
+            Self::Forbidden => "forbidden",
+            Self::InsufficientBalance => "insufficient_balance",
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
             Self::PayloadTooLarge => "payload_too_large",
@@ -153,6 +161,8 @@ mod tests {
         for code in [
             ErrorCode::OutsideCallHours,
             ErrorCode::ProviderNotConfigured,
+            ErrorCode::Forbidden,
+            ErrorCode::InsufficientBalance,
         ] {
             let json = serde_json::to_string(&code).unwrap();
             assert_eq!(json, format!("\"{}\"", code.as_str()));

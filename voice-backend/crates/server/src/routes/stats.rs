@@ -6,10 +6,10 @@ use axum::{
     Json,
 };
 use chrono::{Duration as ChronoDuration, NaiveDate, Timelike, Utc};
-use common::{ids::DEFAULT_TENANT, AppError};
+use common::{ids::TenantId, AppError};
 use serde_json::{json, Value};
 
-use crate::{error::ApiResult, state::AppState};
+use crate::{error::ApiResult, services::auth::Principal, state::AppState};
 
 /// Query for [`stats`].
 #[derive(Debug, serde::Deserialize)]
@@ -73,6 +73,7 @@ fn ms(v: Option<f64>) -> Option<i64> {
 /// Counts calls grouped by one SQL expression over the window.
 async fn group_counts(
     state: &AppState,
+    tenant: TenantId,
     expr: &str,
     first: NaiveDate,
 ) -> Result<Vec<Value>, AppError> {
@@ -82,7 +83,7 @@ async fn group_counts(
          GROUP BY 1 ORDER BY 2 DESC"
     );
     let rows: Vec<(Option<String>, i64)> = sqlx::query_as(&sql)
-        .bind(DEFAULT_TENANT.0)
+        .bind(tenant.0)
         .bind(first)
         .fetch_all(&state.db)
         .await?;
@@ -97,6 +98,7 @@ async fn group_counts(
 /// and latency percentiles for the last `days` days.
 pub async fn stats(
     State(state): State<AppState>,
+    p: Principal,
     Query(q): Query<StatsQuery>,
 ) -> ApiResult<Json<Value>> {
     let days = q.days.unwrap_or(30).clamp(1, 365);
@@ -125,7 +127,7 @@ pub async fn stats(
            count(review_score) AS reviewed, avg(review_score)::float8 AS avg_review_score \
          FROM calls WHERE {window}"
     ))
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(first)
     .fetch_one(&state.db)
     .await
@@ -137,7 +139,7 @@ pub async fn stats(
            COALESCE(sum(cost_inr), 0) AS ai, COALESCE(sum(telephony_cost_inr), 0) AS telephony \
          FROM calls WHERE {window} GROUP BY 1 ORDER BY 1"
     ))
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(first)
     .fetch_all(&state.db)
     .await
@@ -147,7 +149,7 @@ pub async fn stats(
          FROM spend_ledger WHERE tenant_id = $1 \
            AND created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata' GROUP BY 1",
     )
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(first)
     .fetch_all(&state.db)
     .await
@@ -186,7 +188,7 @@ pub async fn stats(
          FROM turn_latency WHERE tenant_id = $1 \
            AND created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata'",
     )
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(first)
     .fetch_one(&state.db)
     .await
@@ -196,7 +198,7 @@ pub async fn stats(
         "SELECT count(*) FROM appointments a JOIN calls c ON c.id = a.call_id \
          WHERE c.tenant_id = $1 AND c.created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata'",
     )
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(first)
     .fetch_one(&state.db)
     .await
@@ -216,7 +218,7 @@ pub async fn stats(
              WHERE c.tenant_id = $1 AND c.created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata' \
              GROUP BY c.agent_id, g.name ORDER BY 3 DESC",
         )
-        .bind(DEFAULT_TENANT.0)
+        .bind(p.tenant.0)
         .bind(first)
         .fetch_all(&state.db)
         .await
@@ -237,12 +239,24 @@ pub async fn stats(
             })
         })
         .collect();
-    let by_status = group_counts(&state, "status", first).await?;
-    let by_language = group_counts(&state, "COALESCE(detected_language, language)", first).await?;
-    let by_end_reason = group_counts(&state, "end_reason", first).await?;
-    let by_interest = group_counts(&state, "extracted_fields->>'interest_level'", first).await?;
+    let by_status = group_counts(&state, p.tenant, "status", first).await?;
+    let by_language = group_counts(
+        &state,
+        p.tenant,
+        "COALESCE(detected_language, language)",
+        first,
+    )
+    .await?;
+    let by_end_reason = group_counts(&state, p.tenant, "end_reason", first).await?;
+    let by_interest = group_counts(
+        &state,
+        p.tenant,
+        "extracted_fields->>'interest_level'",
+        first,
+    )
+    .await?;
 
-    let other = off_call_spend(&state, window_tail(), first).await?;
+    let other = off_call_spend(&state, p.tenant, window_tail(), first).await?;
     let talk_min = t.talk_secs as f64 / 60.0;
     // Per-call figures use call spend only; the total includes off-call spend.
     let calls_excl = t.ai + t.telephony;
@@ -393,6 +407,7 @@ impl OffCallSpend {
 /// `$2` for the first date.
 pub(crate) async fn off_call_spend(
     state: &AppState,
+    tenant: TenantId,
     window: &str,
     first: NaiveDate,
 ) -> Result<OffCallSpend, AppError> {
@@ -401,7 +416,7 @@ pub(crate) async fn off_call_spend(
            COALESCE(sum(cost_inr) FILTER (WHERE kind = 'prompt_edit'), 0) \
          FROM spend_ledger WHERE tenant_id = $1 AND {window}"
     ))
-    .bind(DEFAULT_TENANT.0)
+    .bind(tenant.0)
     .bind(first)
     .fetch_one(&state.db)
     .await?;

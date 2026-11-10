@@ -9,7 +9,7 @@ use axum::{
     Json,
 };
 use common::{
-    ids::{AgentId, LessonId, DEFAULT_TENANT},
+    ids::{AgentId, LessonId},
     AppError,
 };
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::{
     error::{ApiError, ApiResult},
+    services::auth::Principal,
     services::{
         agents::{self, Agent, AgentInput},
         prompt_edit::{self, EditRequest, EditResult},
@@ -31,10 +32,10 @@ fn parse(body: &[u8]) -> Result<AgentInput, AppError> {
 }
 
 /// `GET /v1/agents`: every agent with its call count and last call time.
-pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+pub async fn list_agents(State(state): State<AppState>, p: Principal) -> ApiResult<Json<Value>> {
     let rows: Vec<Agent> =
         sqlx::query_as("SELECT * FROM agents WHERE tenant_id = $1 ORDER BY created_at DESC")
-            .bind(DEFAULT_TENANT.0)
+            .bind(p.tenant.0)
             .fetch_all(&state.db)
             .await
             .map_err(AppError::from)?;
@@ -50,7 +51,7 @@ pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>
            (SELECT count(*) FROM agent_lessons l WHERE l.agent_id = c.agent_id AND l.status = 'suggested') \
          FROM calls c WHERE tenant_id = $1 AND agent_id IS NOT NULL GROUP BY agent_id",
     )
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
@@ -70,9 +71,10 @@ pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>
 /// `POST /v1/agents`.
 pub async fn create_agent(
     State(state): State<AppState>,
+    p: Principal,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Agent>)> {
-    let input = agents::validate(&state, DEFAULT_TENANT, parse(&body)?).await?;
+    let input = agents::validate(&state, p.tenant, parse(&body)?).await?;
     let id = AgentId::new();
     let agent: Agent = sqlx::query_as(
         "INSERT INTO agents (id, tenant_id, name, description, prompt, greeting, kb_id, language, \
@@ -80,7 +82,7 @@ pub async fn create_agent(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *",
     )
     .bind(id.0)
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(&input.name)
     .bind(&input.description)
     .bind(&input.prompt)
@@ -100,19 +102,21 @@ pub async fn create_agent(
 /// `GET /v1/agents/{id}`.
 pub async fn get_agent(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<AgentId>,
 ) -> ApiResult<Json<Agent>> {
-    Ok(Json(agents::get(&state, DEFAULT_TENANT, id).await?))
+    Ok(Json(agents::get(&state, p.tenant, id).await?))
 }
 
 /// `PUT /v1/agents/{id}`: replaces the agent's settings. Calls already
 /// placed keep the field list they started with.
 pub async fn update_agent(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<AgentId>,
     body: Bytes,
 ) -> ApiResult<Json<Agent>> {
-    let input = agents::validate(&state, DEFAULT_TENANT, parse(&body)?).await?;
+    let input = agents::validate(&state, p.tenant, parse(&body)?).await?;
     let agent: Option<Agent> = sqlx::query_as(
         "UPDATE agents SET name = $3, description = $4, prompt = $5, greeting = $6, kb_id = $7, \
            language = $8, voice = $9, booking = $10, max_duration_secs = $11, fields = $12, \
@@ -120,7 +124,7 @@ pub async fn update_agent(
          WHERE id = $1 AND tenant_id = $2 RETURNING *",
     )
     .bind(id.0)
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(&input.name)
     .bind(&input.description)
     .bind(&input.prompt)
@@ -142,11 +146,12 @@ pub async fn update_agent(
 /// `DELETE /v1/agents/{id}`: past calls keep their transcripts and fields.
 pub async fn delete_agent(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<AgentId>,
 ) -> ApiResult<StatusCode> {
     let done = sqlx::query("DELETE FROM agents WHERE id = $1 AND tenant_id = $2")
         .bind(id.0)
-        .bind(DEFAULT_TENANT.0)
+        .bind(p.tenant.0)
         .execute(&state.db)
         .await
         .map_err(AppError::from)?;
@@ -160,9 +165,10 @@ pub async fn delete_agent(
 /// setting and the lessons shared by every agent (`prompts/train.md`).
 pub async fn get_training(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<AgentId>,
 ) -> ApiResult<Json<Value>> {
-    let agent = agents::get(&state, DEFAULT_TENANT, id).await?;
+    let agent = agents::get(&state, p.tenant, id).await?;
     Ok(Json(json!({
         "training_notes": agent.training_notes,
         "auto_apply_lessons": agent.auto_apply_lessons,
@@ -187,6 +193,7 @@ pub struct TrainingInput {
 /// auto-apply setting.
 pub async fn put_training(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<AgentId>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
@@ -203,7 +210,7 @@ pub async fn put_training(
          WHERE id = $1 AND tenant_id = $2 RETURNING training_notes, auto_apply_lessons",
     )
     .bind(id.0)
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(notes)
     .bind(input.auto_apply_lessons)
     .fetch_optional(&state.db)
@@ -221,9 +228,10 @@ pub async fn put_training(
 /// `GET /v1/agents/{id}/train.md`: the training notes as a Markdown file.
 pub async fn download_training(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<AgentId>,
 ) -> ApiResult<impl IntoResponse> {
-    let agent = agents::get(&state, DEFAULT_TENANT, id).await?;
+    let agent = agents::get(&state, p.tenant, id).await?;
     let body = if agent.training_notes.trim().is_empty() {
         format!("# {} train.md\n\n## Lessons from calls\n", agent.name)
     } else {
@@ -251,6 +259,7 @@ pub struct LessonQuery {
 /// `GET /v1/agents/{id}/lessons`: lessons learned from calls, newest first.
 pub async fn list_lessons(
     State(state): State<AppState>,
+    p: Principal,
     Path(id): Path<AgentId>,
     Query(q): Query<LessonQuery>,
 ) -> ApiResult<Json<Value>> {
@@ -261,8 +270,8 @@ pub async fn list_lessons(
             )));
         }
     }
-    agents::get(&state, DEFAULT_TENANT, id).await?;
-    let lessons = training::list(&state, DEFAULT_TENANT, id, q.status.as_deref()).await?;
+    agents::get(&state, p.tenant, id).await?;
+    let lessons = training::list(&state, p.tenant, id, q.status.as_deref()).await?;
     Ok(Json(json!({ "lessons": lessons })))
 }
 
@@ -279,6 +288,7 @@ pub struct ApplyInput {
 /// agent's train.md.
 pub async fn apply_lesson(
     State(state): State<AppState>,
+    p: Principal,
     Path((id, lesson)): Path<(AgentId, LessonId)>,
     body: Bytes,
 ) -> ApiResult<Json<Lesson>> {
@@ -289,27 +299,27 @@ pub async fn apply_lesson(
             .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?
     };
     Ok(Json(
-        training::apply(&state, DEFAULT_TENANT, id, lesson, input.lesson.as_deref()).await?,
+        training::apply(&state, p.tenant, id, lesson, input.lesson.as_deref()).await?,
     ))
 }
 
 /// `POST /v1/agents/{id}/lessons/{lesson}/reject`.
 pub async fn reject_lesson(
     State(state): State<AppState>,
+    p: Principal,
     Path((id, lesson)): Path<(AgentId, LessonId)>,
 ) -> ApiResult<Json<Lesson>> {
-    Ok(Json(
-        training::reject(&state, DEFAULT_TENANT, id, lesson).await?,
-    ))
+    Ok(Json(training::reject(&state, p.tenant, id, lesson).await?))
 }
 
 /// `POST /v1/agents/prompt-edit`: the prompt rewritten by an LLM to make
 /// the change described in `instruction`. Nothing is saved.
 pub async fn edit_prompt(
     State(state): State<AppState>,
+    p: Principal,
     body: Bytes,
 ) -> ApiResult<Json<EditResult>> {
     let req: EditRequest = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?;
-    Ok(Json(prompt_edit::edit(&state, req).await?))
+    Ok(Json(prompt_edit::edit(&state, p.tenant, req).await?))
 }

@@ -1,8 +1,11 @@
 //! Route handlers.
-
+pub mod admin;
 pub mod agents;
+pub mod api_keys;
+pub mod auth;
 pub mod calls;
 pub mod health;
 pub mod kb;
 pub mod plivo;
 pub mod stats;
+pub mod users;

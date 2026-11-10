@@ -109,10 +109,11 @@ pub struct CreateCall {
 /// the call and registers it. Simulated calls skip Plivo and call hours.
 pub async fn create(
     state: &AppState,
+    tenant: TenantId,
+    created_by: Option<uuid::Uuid>,
     mut req: CreateCall,
     simulated: bool,
 ) -> Result<Arc<CallSlot>, AppError> {
-    let tenant = DEFAULT_TENANT;
     let cfg = &state.config;
     if state.lifecycle.is_draining() {
         return Err(AppError::new(
@@ -120,6 +121,14 @@ pub async fn create(
             "server is shutting down",
         ));
     }
+    let org = super::auth::org_info(state, tenant).await?;
+    if !org.has("ai") {
+        return Err(AppError::new(
+            ErrorCode::Forbidden,
+            "AI calling is not enabled for this organisation",
+        ));
+    }
+    check_concurrency(state, tenant, org.max_concurrent_calls)?;
     if !simulated && !is_e164(&req.to) {
         return Err(AppError::bad_request(
             "`to` must be an E.164 number like +919876543210",
@@ -404,8 +413,8 @@ pub async fn create(
     });
 
     sqlx::query(
-        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown, crm_call_id, crm_context_token) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8), $14, $15)",
+        "INSERT INTO calls (id, tenant_id, to_number, lead_name, system_prompt, kb_id, language, voice, greeting, max_duration_secs, status, agent_id, collect_fields, cost_inr, cost_breakdown, crm_call_id, crm_context_token, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12, $13, jsonb_build_object('tts_greeting', $13::float8), $14, $15, $16)",
     )
     .bind(call_id.0)
     .bind(tenant.0)
@@ -422,6 +431,7 @@ pub async fn create(
     .bind(greeting_tts_inr)
     .bind(req.crm.as_ref().map(|c| c.call_id))
     .bind(req.crm.as_ref().map(|c| c.context_token.as_str()))
+    .bind(created_by)
     .execute(&state.db)
     .await?;
 
@@ -499,6 +509,23 @@ pub async fn create(
         }
     }
     Ok(slot)
+}
+
+/// Refuses a call when the organisation already has `max` calls in
+/// flight (0 = no cap of its own).
+fn check_concurrency(state: &AppState, tenant: TenantId, max: i32) -> Result<(), AppError> {
+    let Ok(max) = usize::try_from(max) else {
+        return Ok(());
+    };
+    if max > 0 && state.calls.count_for(tenant) >= max {
+        return Err(AppError::new(
+            ErrorCode::RateLimited,
+            format!(
+                "this organisation already has {max} calls in progress; try again when one ends"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 async fn dial(

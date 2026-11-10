@@ -11,10 +11,7 @@ use axum::{
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use common::{
-    ids::{CallId, DEFAULT_TENANT},
-    AppError, ErrorCode,
-};
+use common::{ids::CallId, AppError, ErrorCode};
 use serde::Deserialize;
 use serde_json::Value;
 use subtle::ConstantTimeEq;
@@ -237,7 +234,6 @@ pub async fn recording(
         field("recording_id", "recording_id").or_else(|| field("RecordingID", "recording_id"));
     tokio::spawn(postcall::store_recording(
         state.clone(),
-        DEFAULT_TENANT,
         id,
         url,
         recording_id,

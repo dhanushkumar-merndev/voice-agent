@@ -40,6 +40,9 @@ async fn main() -> anyhow::Result<()> {
         .run(&db)
         .await
         .context("running database migrations")?;
+    server::services::auth::seed_super_admin(&db, &config.admin)
+        .await
+        .context("creating the first super admin")?;
 
     let storage = Storage::new(&config.s3);
     if config.is_local() {

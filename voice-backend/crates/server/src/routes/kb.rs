@@ -9,7 +9,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use common::{
-    ids::{DocumentId, KbId, DEFAULT_TENANT},
+    ids::{DocumentId, KbId, TenantId},
     AppError, ErrorCode,
 };
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::{
     error::{ApiError, ApiResult},
+    services::auth::Principal,
     services::{
         idempotency::{self, Begin},
         util::sha256_hex,
@@ -36,6 +37,7 @@ struct CreateKb {
 /// `POST /v1/knowledge-bases`.
 pub async fn create_kb(
     State(state): State<AppState>,
+    p: Principal,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Response> {
@@ -49,7 +51,7 @@ pub async fn create_kb(
     }
     let claimed = match idempotency::begin(
         &state.db,
-        DEFAULT_TENANT,
+        p.tenant,
         "POST /v1/knowledge-bases",
         idempotency::header(&headers)?,
         &sha256_hex(&body),
@@ -64,7 +66,7 @@ pub async fn create_kb(
         "INSERT INTO knowledge_bases (id, tenant_id, name) VALUES ($1, $2, $3) RETURNING created_at",
     )
     .bind(id.0)
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .bind(name)
     .fetch_one(&state.db)
     .await;
@@ -82,7 +84,7 @@ pub async fn create_kb(
 }
 
 /// `GET /v1/knowledge-bases`: every knowledge base with document and chunk counts.
-pub async fn list_kbs(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+pub async fn list_kbs(State(state): State<AppState>, p: Principal) -> ApiResult<Json<Value>> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(uuid::Uuid, String, DateTime<Utc>, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT k.id, k.name, k.created_at, \
@@ -92,7 +94,7 @@ pub async fn list_kbs(State(state): State<AppState>) -> ApiResult<Json<Value>> {
            (SELECT COALESCE(sum(d.size_bytes), 0)::int8 FROM kb_documents d WHERE d.kb_id = k.id) \
          FROM knowledge_bases k WHERE k.tenant_id = $1 ORDER BY k.created_at DESC",
     )
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
@@ -109,9 +111,10 @@ pub async fn list_kbs(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 /// and stored files. Calls that used it keep their transcripts.
 pub async fn delete_kb(
     State(state): State<AppState>,
+    p: Principal,
     Path(kb): Path<KbId>,
 ) -> ApiResult<StatusCode> {
-    ensure_kb(&state, kb).await?;
+    ensure_kb(&state, p.tenant, kb).await?;
     let keys: Vec<(Option<String>,)> =
         sqlx::query_as("SELECT storage_key FROM kb_documents WHERE kb_id = $1")
             .bind(kb.0)
@@ -120,7 +123,7 @@ pub async fn delete_kb(
             .map_err(AppError::from)?;
     sqlx::query("DELETE FROM knowledge_bases WHERE id = $1 AND tenant_id = $2")
         .bind(kb.0)
-        .bind(DEFAULT_TENANT.0)
+        .bind(p.tenant.0)
         .execute(&state.db)
         .await
         .map_err(AppError::from)?;
@@ -134,6 +137,7 @@ pub async fn delete_kb(
 /// and its chunks.
 pub async fn delete_document(
     State(state): State<AppState>,
+    p: Principal,
     Path((kb, doc)): Path<(KbId, DocumentId)>,
 ) -> ApiResult<StatusCode> {
     let key: Option<(Option<String>,)> = sqlx::query_as(
@@ -141,7 +145,7 @@ pub async fn delete_document(
     )
     .bind(doc.0)
     .bind(kb.0)
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::from)?;
@@ -161,11 +165,11 @@ async fn remove_file(state: &AppState, key: Option<&str>) {
     }
 }
 
-async fn ensure_kb(state: &AppState, kb: KbId) -> Result<(), AppError> {
+async fn ensure_kb(state: &AppState, tenant: TenantId, kb: KbId) -> Result<(), AppError> {
     let row: Option<(uuid::Uuid,)> =
         sqlx::query_as("SELECT id FROM knowledge_bases WHERE id = $1 AND tenant_id = $2")
             .bind(kb.0)
-            .bind(DEFAULT_TENANT.0)
+            .bind(tenant.0)
             .fetch_optional(&state.db)
             .await?;
     row.map(|_| ())
@@ -175,11 +179,12 @@ async fn ensure_kb(state: &AppState, kb: KbId) -> Result<(), AppError> {
 /// `POST /v1/knowledge-bases/{id}/documents` (multipart field `file`).
 pub async fn upload_document(
     State(state): State<AppState>,
+    p: Principal,
     Path(kb): Path<KbId>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> ApiResult<Response> {
-    ensure_kb(&state, kb).await?;
+    ensure_kb(&state, p.tenant, kb).await?;
     if !state.kb.available() {
         return Err(ApiError(AppError::new(
             ErrorCode::ProviderNotConfigured,
@@ -222,7 +227,7 @@ pub async fn upload_document(
     hash_input.extend_from_slice(&data);
     let claimed = match idempotency::begin(
         &state.db,
-        DEFAULT_TENANT,
+        p.tenant,
         "POST /v1/knowledge-bases/documents",
         idempotency::header(&headers)?,
         &sha256_hex(&hash_input),
@@ -234,7 +239,7 @@ pub async fn upload_document(
     };
 
     let doc = DocumentId::new();
-    let key = format!("tenants/{DEFAULT_TENANT}/kb/{kb}/{doc}/{filename}");
+    let key = format!("tenants/{}/kb/{kb}/{doc}/{filename}", p.tenant);
     let stored = async {
         state
             .storage
@@ -249,7 +254,7 @@ pub async fn upload_document(
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')",
         )
         .bind(doc.0)
-        .bind(DEFAULT_TENANT.0)
+        .bind(p.tenant.0)
         .bind(kb.0)
         .bind(&filename)
         .bind(&content_type)
@@ -269,7 +274,7 @@ pub async fn upload_document(
     let name = filename.clone();
     tokio::spawn(async move {
         let _ = service
-            .ingest(DEFAULT_TENANT, kb, doc, &name, data.to_vec())
+            .ingest(p.tenant, kb, doc, &name, data.to_vec())
             .await;
     });
     let body = json!({ "document_id": doc, "filename": filename, "status": "pending" });
@@ -280,9 +285,10 @@ pub async fn upload_document(
 /// `GET /v1/knowledge-bases/{id}/documents`.
 pub async fn list_documents(
     State(state): State<AppState>,
+    p: Principal,
     Path(kb): Path<KbId>,
 ) -> ApiResult<Json<Value>> {
-    ensure_kb(&state, kb).await?;
+    ensure_kb(&state, p.tenant, kb).await?;
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
         uuid::Uuid,
@@ -317,6 +323,7 @@ const MAX_INLINE_TEXT_BYTES: i64 = 1024 * 1024;
 /// files, and a short-lived link to the uploaded file.
 pub async fn get_document(
     State(state): State<AppState>,
+    p: Principal,
     Path((kb, doc)): Path<(KbId, DocumentId)>,
 ) -> ApiResult<Json<Value>> {
     #[allow(clippy::type_complexity)]
@@ -334,7 +341,7 @@ pub async fn get_document(
     )
     .bind(doc.0)
     .bind(kb.0)
-    .bind(DEFAULT_TENANT.0)
+    .bind(p.tenant.0)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::from)?;
@@ -392,6 +399,7 @@ struct SearchReq {
 /// `POST /v1/knowledge-bases/{id}/search` (debug).
 pub async fn search(
     State(state): State<AppState>,
+    p: Principal,
     Path(kb): Path<KbId>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
@@ -400,7 +408,7 @@ pub async fn search(
     if req.query.trim().is_empty() {
         return Err(ApiError(AppError::bad_request("`query` is required")));
     }
-    ensure_kb(&state, kb).await?;
+    ensure_kb(&state, p.tenant, kb).await?;
     let started = std::time::Instant::now();
     let hits = state
         .kb

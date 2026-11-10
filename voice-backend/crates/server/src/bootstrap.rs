@@ -215,7 +215,8 @@ pub async fn build_state(
         calls: Arc::new(CallRegistry::default()),
         lines,
         pipeline,
-        call_limiter: Arc::new(RateLimiter::direct(Quota::per_minute(per_minute))),
+        call_limiter: Arc::new(RateLimiter::keyed(Quota::per_minute(per_minute))),
+        auth: Arc::new(crate::services::auth::AuthService::new()),
         booking,
     }
 }
@@ -233,6 +234,12 @@ pub fn spawn_housekeeping(state: &AppState) {
                 tracing::info!(removed, "swept stale call slots");
             }
             close_abandoned_calls(&s).await;
+            if let Err(e) = sqlx::query("DELETE FROM auth_sessions WHERE expires_at < now()")
+                .execute(&s.db)
+                .await
+            {
+                tracing::warn!(error = %e, "could not delete expired sign-ins");
+            }
         }
     });
     if state.plivo.is_some() {

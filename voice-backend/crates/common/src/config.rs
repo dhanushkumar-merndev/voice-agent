@@ -157,6 +157,8 @@ pub struct Config {
     pub s3: S3Config,
     /// Plivo credentials.
     pub plivo: PlivoConfig,
+    /// The first super admin, created at startup when none exists.
+    pub admin: AdminConfig,
     /// The CRM that places calls and receives their results.
     pub crm: CrmConfig,
     /// Sarvam STT/TTS settings.
@@ -210,6 +212,16 @@ pub struct PlivoConfig {
     pub auth_token: Option<Secret>,
     /// `PLIVO_FROM_NUMBER`, the caller ID for outbound calls.
     pub from_number: Option<String>,
+}
+
+/// The platform owner's first sign-in. Used only while no super admin exists.
+#[derive(Debug, Clone)]
+pub struct AdminConfig {
+    /// `ADMIN_USERNAME` (default `admin`).
+    pub username: String,
+    /// `ADMIN_PASSWORD`, else `DASHBOARD_PASSWORD`. Without either, no super
+    /// admin is created and only the root `API_KEY` can manage the platform.
+    pub password: Option<Secret>,
 }
 
 /// The CRM's Edge Functions. Optional: without them calls run standalone.
@@ -454,6 +466,16 @@ impl Config {
                 auth_id: env.optional("PLIVO_AUTH_ID"),
                 auth_token: env.optional("PLIVO_AUTH_TOKEN").map(Secret::new),
                 from_number: env.optional("PLIVO_FROM_NUMBER"),
+            },
+            admin: AdminConfig {
+                username: env
+                    .string_or("ADMIN_USERNAME", "admin")
+                    .to_ascii_lowercase(),
+                // The dashboard's old shared password works for the first sign-in.
+                password: env
+                    .optional("ADMIN_PASSWORD")
+                    .or_else(|| env.optional("DASHBOARD_PASSWORD"))
+                    .map(Secret::new),
             },
             crm: CrmConfig {
                 edge_base_url: env

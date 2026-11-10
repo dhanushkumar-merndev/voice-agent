@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+argon2.workspace = true
 async-trait.workspace = true
 audio.workspace = true
 axum.workspace = true
@@ -31,6 +32,7 @@ kb.workspace = true
 moka.workspace = true
 pipeline.workspace = true
 providers.workspace = true
+rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
