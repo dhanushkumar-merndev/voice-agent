@@ -1,0 +1,9 @@
+# Loads every dashboard JSON in deploy/grafana (mounted at /var/lib/grafana/dashboards).
+apiVersion: 1
+providers:
+  - name: voice
+    folder: Voice
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

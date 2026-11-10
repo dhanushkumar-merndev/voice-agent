@@ -203,13 +203,54 @@ CPU than the fakes), so leave ~30 % headroom.
 
 ## Deploy to the VPS (India region)
 
-1. Copy the repo and a production root `.env`:
-   - set `APP_ENV=production` and `COMPOSE_PROFILES=app`
-   - set new `PUBLIC_BASE_URL` (https), `DATABASE_URL` and `S3_*` values (Tigris or AWS S3)
-   - set an `API_KEY` of at least 16 characters
-2. Run `./scripts/download_models.sh`, then `docker compose --env-file ../.env up -d --build`.
-3. Put Caddy in front with `deploy/Caddyfile` (automatic HTTPS; WebSockets pass through).
+One VPS runs everything: Postgres, MinIO (or use Tigris/AWS S3), the voice
+server, the dashboard, Caddy for HTTPS, nightly backups, and Prometheus +
+Grafana. A 2 CPU / 4 GB server handled 300 calls at once in the stress test
+using under 1 core; Plivo's and Sarvam's account limits come first.
 
-Monitoring: import `deploy/grafana/voice-backend.json` into Grafana. Prometheus scrapes `localhost:8080/metrics`; see `deploy/prometheus.yml`.
+1. **DNS**: point two names at the VPS, e.g. `voice-api.example.com` (backend,
+   Plivo webhooks, staff app) and `voice.example.com` (dashboard).
+2. **Firewall**: open 22, 80 and 443 only. Everything else listens on localhost.
+3. **Copy the repo** and create the root `.env` from `.env.example`. Set:
+   - `APP_ENV=production`, `PUBLIC_BASE_URL=https://<API_DOMAIN>`
+   - `API_DOMAIN`, `DASHBOARD_DOMAIN`, optionally `ACME_EMAIL`
+   - `POSTGRES_PASSWORD` and the same password inside `DATABASE_URL`
+     (`postgres://voice:<password>@127.0.0.1:5432/voice`) — set it before
+     the first start; the database keeps the password it was created with
+   - `S3_ACCESS_KEY` / `S3_SECRET_KEY` (new values for MinIO, or your Tigris/S3 keys)
+   - `API_KEY` (16+ characters), `ADMIN_PASSWORD`, `SESSION_SECRET` (long random strings)
+   - `GRAFANA_ADMIN_PASSWORD`
+   - optionally `BACKUP_S3_BUCKET` (and `BACKUP_S3_*`) for off-server backup copies
+   - Plivo and Sarvam keys, `CALL_ALLOWED_PREFIXES`
+4. Download the models, then start everything:
+
+   ```sh
+   ./scripts/download_models.sh
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file ../.env up -d --build
+   ```
+
+   Compose refuses to start while a required password or domain is missing.
+5. Sign in at `https://<DASHBOARD_DOMAIN>` as the admin, then under
+   **Numbers** connect your Plivo number to this server.
+
+**Backups**: `deploy/backup` dumps the database every night at 02:30 IST into
+`voice-backend/backups/` (kept 14 days) and, with `BACKUP_S3_BUCKET` set,
+copies each dump to S3. Each dump is checked with `pg_restore --list`. Run
+one now with `docker compose -f docker-compose.yml -f docker-compose.prod.yml
+--env-file ../.env run --rm backup --once`. Restore:
+`pg_restore --clean --no-owner -d "$DATABASE_URL" backups/voice-<date>.dump`.
+
+**Metrics**: the dashboard's **Metrics** page shows live calls, staff and
+money held to each organisation's admins, and the server's CPU, memory,
+requests and database to the platform admin. For longer history, Grafana
+(`voice-backend` and `voice-server` dashboards, set up automatically) runs on
+`localhost:3001`; open it through an SSH tunnel:
+`ssh -L 3001:localhost:3001 you@vps`. Locally: `docker compose --profile
+monitoring up -d`.
+
+**Load test** (free, offline): `scripts/stress.sh` runs the real server in a
+CPU/RAM-limited container against fake Plivo and Sarvam, e.g.
+`SIZES="2:4g 4:8g" STEPS="1 100 300 500" scripts/stress.sh`. Watch it live on
+Grafana at http://localhost:3002.
 
 The server runs with host networking, so there is no Docker NAT hop on the media path. Shutdown is graceful: `/readyz` turns 503, new calls are refused, and active calls get `SHUTDOWN_GRACE_SECS` to finish.

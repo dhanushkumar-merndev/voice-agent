@@ -1,0 +1,79 @@
+# Production on one VPS, on top of docker-compose.yml:
+#
+#   cd voice-backend
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file ../.env up -d --build
+#
+# Starts Postgres, MinIO, the voice server, the dashboard, Caddy (HTTPS for
+# API_DOMAIN and DASHBOARD_DOMAIN), nightly database backups, and
+# Prometheus + Grafana. Refuses to start until the passwords below are set
+# in ../.env, so no default password reaches a public server.
+#
+# Everything uses host networking and listens on localhost, except Caddy
+# (ports 80 and 443). Open firewall ports 80/443 (and 22 for SSH) only.
+services:
+  postgres:
+    environment:
+      # Set before the first start: the database keeps the password it was
+      # created with. DATABASE_URL must use the same one.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (and use it in DATABASE_URL)}
+
+  minio:
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env (at least 8 characters)}
+
+  voice-server:
+    profiles: !reset []
+    environment:
+      APP_ENV: production
+      BIND_ADDR: 127.0.0.1:8080
+
+  voice-dashboard:
+    build: ../voice-frontend
+    env_file: ../.env
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 127.0.0.1
+      PORT: "3000"
+      VOICE_API_URL: http://127.0.0.1:8080
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env (a long random string)}
+    network_mode: host
+    depends_on:
+      - voice-server
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10.2
+    network_mode: host
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in .env, e.g. voice-api.example.com}
+      DASHBOARD_DOMAIN: ${DASHBOARD_DOMAIN:?set DASHBOARD_DOMAIN in .env, e.g. voice.example.com}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    restart: unless-stopped
+
+  backup:
+    build: ./deploy/backup
+    env_file: ../.env
+    network_mode: host
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    profiles: !reset []
+
+  grafana:
+    profiles: !reset []
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+
+volumes:
+  caddydata:
+  caddyconfig:

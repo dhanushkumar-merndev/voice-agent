@@ -1,0 +1,11 @@
+# Grafana reads this at start-up: the Prometheus next to it is the data source.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: ${PROMETHEUS_URL}
+    isDefault: true
+    jsonData:
+      timeInterval: ${PROMETHEUS_SCRAPE}

@@ -1,11 +1,25 @@
-# Caddy in front of voice-server on the VPS: automatic HTTPS, WebSockets pass through.
-# Replace the domain, point its DNS at the VPS, then: sudo caddy run --config deploy/Caddyfile
-voice.example.com {
-	# Keep /metrics private (scrape it from localhost instead).
+# Caddy in front of everything on the VPS: automatic HTTPS for two names.
+# Started by docker-compose.prod.yml with API_DOMAIN and DASHBOARD_DOMAIN
+# from .env; point both names' DNS (A records) at the VPS first.
+{
+	# Email for Let's Encrypt expiry notices (optional).
+	email {$ACME_EMAIL:}
+}
+
+# Voice backend: Plivo webhooks and media streams, the API, MCP, the
+# staff app. WebSockets pass straight through.
+{$API_DOMAIN} {
+	# Keep /metrics private (Prometheus reads it on localhost).
 	@metrics path /metrics
 	respond @metrics 404
 
-	reverse_proxy localhost:8080 {
+	reverse_proxy 127.0.0.1:8080 {
 		flush_interval -1
 	}
+}
+
+# Dashboard.
+{$DASHBOARD_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
 }

@@ -48,6 +48,7 @@ for size in $SIZES; do
   [[ $(docker exec "$SERVER" printenv PROVIDER_MODE) == fake ]] || fail "PROVIDER_MODE is not fake"
   "${COMPOSE[@]}" run --rm -T load --check-offline || fail "the test network can reach the internet"
   echo "safety: no keys, fake providers, no internet: OK (₹0)"
+  echo "watch it live: http://localhost:3002 (Grafana, dashboard \"Voice server\")"
 
   # Organisations default to 10 calls at once; lift that so the test measures
   # the server, not the per-organisation cap. (Retries while migrations run.)

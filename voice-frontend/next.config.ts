@@ -11,7 +11,9 @@ try {
 } catch {}
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // A self-contained server in .next/standalone (see Dockerfile).
+  output: "standalone",
+  outputFileTracingRoot: import.meta.dirname,
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {
