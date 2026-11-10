@@ -4,14 +4,14 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowRightIcon, PhoneCallIcon } from "lucide-react";
 
-import { BarList, DailyCallsChart, DailySpendChart } from "@/components/charts";
+import { BarList, DailyCallsChart, DailyChargeChart, DailySpendChart } from "@/components/charts";
 import { EmptyState, ErrorAlert, InterestBadge, LoadingBlock, Money, PageHeader, StatTile, StatusBadge } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
-import { compact, duration, humanize, inr, languageName, ms, percent, relative, shortDate } from "@/lib/format";
+import { compact, duration, humanize, inr, languageName, ms, percent, relative, rupees, shortDate } from "@/lib/format";
 import type { CallList, Stats } from "@/lib/types";
 
 const RANGES = [
@@ -53,17 +53,21 @@ export default function DashboardPage() {
       {s && (
         <div className="grid gap-4">
           <div className="grid gap-4 md:grid-cols-[1.3fr_2fr] [&>*]:min-w-0">
-            <StatTile
-              hero
-              label="Total spend (before GST)"
-              value={<Money excl={s.cost.total_excl_gst} incl={s.cost.total_incl_gst} gstPercent={s.gst_percent} />}
-              sub={
-                <>
-                  Hover for the amount with {s.gst_percent}% GST · number rent {inr(s.cost.number_rental_per_month)}/month not included
-                  {s.cost.telephony_pending_calls > 0 && ` · ${s.cost.telephony_pending_calls} phone charge(s) pending`}
-                </>
-              }
-            />
+            {s.cost ? (
+              <StatTile
+                hero
+                label="Real cost (before GST)"
+                value={<Money excl={s.cost.total_excl_gst} incl={s.cost.total_incl_gst} gstPercent={s.gst_percent} />}
+                sub={
+                  <>
+                    Charged {rupees(s.charges.total)} incl. GST · number rent {inr(s.cost.number_rental_per_month)}/month not included
+                    {s.cost.telephony_pending_calls > 0 && ` · ${s.cost.telephony_pending_calls} phone charge(s) pending`}
+                  </>
+                }
+              />
+            ) : (
+              <StatTile hero label="Charged" value={rupees(s.charges.total)} sub="GST included · details under Billing" />
+            )}
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
               <StatTile
                 label="Calls"
@@ -75,11 +79,19 @@ export default function DashboardPage() {
                 value={`${compact(Math.round(s.totals.talk_minutes))} min`}
                 sub={`avg ${duration(s.totals.avg_call_secs)} per answered call`}
               />
-              <StatTile
-                label="Cost per talk minute"
-                value={inr(s.cost.per_talk_minute_excl_gst)}
-                sub={`before GST · ${inr(s.cost.per_answered_call_excl_gst)} per answered call`}
-              />
+              {s.cost ? (
+                <StatTile
+                  label="Cost per talk minute"
+                  value={inr(s.cost.per_talk_minute_excl_gst)}
+                  sub={`before GST · ${inr(s.cost.per_answered_call_excl_gst)} per answered call`}
+                />
+              ) : (
+                <StatTile
+                  label="Charge per talk minute"
+                  value={rupees(s.charges.per_talk_minute)}
+                  sub={`incl. GST · ${rupees(s.charges.per_answered_call)} per answered call`}
+                />
+              )}
               <StatTile label="Appointments booked" value={s.totals.appointments_booked} />
               <StatTile
                 label="Response time (median)"
@@ -93,11 +105,11 @@ export default function DashboardPage() {
           <div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
             <Card>
               <CardHeader>
-                <CardTitle>Daily spend</CardTitle>
-                <CardDescription>₹ before GST, AI services and phone calls</CardDescription>
+                <CardTitle>{s.cost ? "Daily cost" : "Daily charges"}</CardTitle>
+                <CardDescription>{s.cost ? "₹ before GST, AI services and phone calls" : "₹ incl. GST"}</CardDescription>
               </CardHeader>
               <CardContent>
-                <DailySpendChart daily={s.daily} />
+                {s.cost ? <DailySpendChart daily={s.daily} /> : <DailyChargeChart daily={s.daily} />}
               </CardContent>
             </Card>
             <Card>
@@ -111,16 +123,18 @@ export default function DashboardPage() {
             </Card>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-3 [&>*]:min-w-0">
-            <Card>
-              <CardHeader>
-                <CardTitle>Where the money goes</CardTitle>
-                <CardDescription>Before GST, {s.days} days</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <CostBreakdown s={s} />
-              </CardContent>
-            </Card>
+          <div className={`grid gap-4 [&>*]:min-w-0 ${s.cost ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
+            {s.cost && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Where the money goes</CardTitle>
+                  <CardDescription>Real cost before GST, {s.days} days · only you see this</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <CostBreakdown s={s} cost={s.cost} />
+                </CardContent>
+              </Card>
+            )}
             <Card>
               <CardHeader>
                 <CardTitle>Outcomes</CardTitle>
@@ -182,7 +196,7 @@ export default function DashboardPage() {
           <Card>
             <CardHeader>
               <CardTitle>Agents</CardTitle>
-              <CardDescription>Calls, talk time and spend (before GST) per agent</CardDescription>
+              <CardDescription>Calls, talk time and charges per agent</CardDescription>
               <CardAction>
                 <Button asChild variant="outline" size="sm">
                   <Link href="/agents">Manage agents</Link>
@@ -202,7 +216,7 @@ export default function DashboardPage() {
                       <TableHead className="text-right">Talk min</TableHead>
                       <TableHead className="text-right">Booked</TableHead>
                       <TableHead className="text-right" title="Average call review score out of 10">Review</TableHead>
-                      <TableHead className="text-right">Spend</TableHead>
+                      <TableHead className="text-right">{s.cost ? "Cost" : "Charged"}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -217,7 +231,11 @@ export default function DashboardPage() {
                         <TableCell className="text-right tabular-nums">{a.appointments}</TableCell>
                         <TableCell className="text-right tabular-nums">{a.avg_review_score !== null ? `${a.avg_review_score}/10` : "—"}</TableCell>
                         <TableCell className="text-right tabular-nums">
-                          <Money excl={a.cost_excl_gst} incl={a.cost_incl_gst} gstPercent={s.gst_percent} />
+                          {a.cost_excl_gst !== undefined && a.cost_incl_gst !== undefined ? (
+                            <Money excl={a.cost_excl_gst} incl={a.cost_incl_gst} gstPercent={s.gst_percent} />
+                          ) : (
+                            rupees(a.charged)
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -262,7 +280,11 @@ export default function DashboardPage() {
                   <InterestBadge level={c.interest_level} />
                   <span className="w-16 text-right text-sm tabular-nums">{duration(c.duration_secs)}</span>
                   <span className="w-16 text-right text-sm tabular-nums">
-                    <Money excl={c.cost_excl_gst} incl={c.cost_incl_gst} />
+                    {c.cost_excl_gst !== undefined && c.cost_incl_gst !== undefined ? (
+                      <Money excl={c.cost_excl_gst} incl={c.cost_incl_gst} />
+                    ) : (
+                      rupees(c.charge)
+                    )}
                   </span>
                   <span className="w-24 text-right text-xs text-muted-foreground">{relative(c.created_at)}</span>
                 </Link>
@@ -275,19 +297,19 @@ export default function DashboardPage() {
   );
 }
 
-function CostBreakdown({ s }: { s: Stats }) {
-  const total = s.cost.total_excl_gst || 1;
+function CostBreakdown({ s, cost }: { s: Stats; cost: NonNullable<Stats["cost"]> }) {
+  const total = cost.total_excl_gst || 1;
   const items = [
-    { label: "Text-to-speech", value: s.cost.ai.tts },
-    { label: "Phone calls (Plivo)", value: s.cost.telephony },
-    { label: "Speech-to-text", value: s.cost.ai.stt },
-    { label: "LLM (live replies)", value: s.cost.ai.llm },
-    { label: "Re-transcription", value: s.cost.ai.stt_retranscribe },
-    { label: "Lead extraction", value: s.cost.ai.extraction },
-    { label: "Call reviews", value: s.cost.ai.review },
-    { label: "Greeting audio", value: s.cost.ai.tts_greeting },
-    { label: "Cached voice clips", value: s.cost.other.tts_cache },
-    { label: "AI prompt edits", value: s.cost.other.prompt_edit },
+    { label: "Text-to-speech", value: cost.ai.tts },
+    { label: "Phone calls (Plivo)", value: cost.telephony },
+    { label: "Speech-to-text", value: cost.ai.stt },
+    { label: "LLM (live replies)", value: cost.ai.llm },
+    { label: "Re-transcription", value: cost.ai.stt_retranscribe },
+    { label: "Lead extraction", value: cost.ai.extraction },
+    { label: "Call reviews", value: cost.ai.review },
+    { label: "Greeting audio", value: cost.ai.tts_greeting },
+    { label: "Cached voice clips", value: cost.other.tts_cache },
+    { label: "AI prompt edits", value: cost.other.prompt_edit },
   ]
     .filter((i) => i.value > 0)
     .sort((a, b) => b.value - a.value)
@@ -297,9 +319,9 @@ function CostBreakdown({ s }: { s: Stats }) {
       <BarList items={items} format={(v) => inr(v)} />
       <div className="flex justify-between border-t pt-3 text-sm">
         <span className="text-muted-foreground">
-          Total before GST · {compact(Math.round(s.totals.stt_seconds / 60))} STT min · {compact(s.totals.tts_chars)} TTS chars
+          Total before GST · {compact(Math.round((s.totals.stt_seconds ?? 0) / 60))} STT min · {compact(s.totals.tts_chars ?? 0)} TTS chars
         </span>
-        <span className="font-medium tabular-nums">{inr(s.cost.total_excl_gst)}</span>
+        <span className="font-medium tabular-nums">{inr(cost.total_excl_gst)}</span>
       </div>
     </div>
   );

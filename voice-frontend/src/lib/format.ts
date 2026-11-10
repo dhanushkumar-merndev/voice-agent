@@ -9,6 +9,13 @@ export function inr(v: number | null | undefined, opts: { precise?: boolean } = 
   return `₹${v.toLocaleString("en-IN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
+/** Money that is billed: always paise precision, e.g. ₹1,234.50 or -₹12.00. */
+export function rupees(v: number | null | undefined): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  const abs = Math.abs(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return v < 0 ? `-₹${abs}` : `₹${abs}`;
+}
+
 /** Compact counts: 1,284 / 12.9K / 1.2M. */
 export function compact(v: number | null | undefined): string {
   if (v === null || v === undefined) return "—";

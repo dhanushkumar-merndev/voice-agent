@@ -5,6 +5,7 @@ import { Building2Icon, LogInIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { useMe } from "@/components/account/me-provider";
+import { balanceLabel } from "@/components/billing";
 import { EmptyState, ErrorAlert, LoadingBlock, PageHeader } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,13 +14,14 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { relative } from "@/lib/format";
-import type { OrgFeatures, OrgSummary } from "@/lib/types";
+import type { BillingMode, OrgFeatures, OrgSummary } from "@/lib/types";
 
 const FEATURES: { key: keyof OrgFeatures; label: string }[] = [
   { key: "ai", label: "AI agent calls" },
@@ -57,6 +59,7 @@ function NewOrgDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
   const [slugTouched, setSlugTouched] = useState(false);
   const [features, setFeatures] = useState<OrgFeatures>(ALL_ON);
   const [maxCalls, setMaxCalls] = useState("10");
+  const [mode, setMode] = useState<BillingMode>("prepaid");
   const [adminName, setAdminName] = useState("");
   const [adminUser, setAdminUser] = useState("");
   const [adminPass, setAdminPass] = useState("");
@@ -71,6 +74,7 @@ function NewOrgDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
         slug,
         features,
         max_concurrent_calls: Number(maxCalls) || 0,
+        billing_mode: mode,
         admin: { display_name: adminName.trim(), username: adminUser.trim(), password: adminPass },
       });
       toast.success(`${name.trim()} created`, { description: `Its admin signs in as ${adminUser.trim().toLowerCase()}.` });
@@ -81,6 +85,7 @@ function NewOrgDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
       setAdminUser("");
       setAdminPass("");
       setFeatures(ALL_ON);
+      setMode("prepaid");
       onCreated();
       onOpenChange(false);
     } catch (err) {
@@ -132,10 +137,27 @@ function NewOrgDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
             <Label>Products</Label>
             <FeatureChecks value={features} onChange={setFeatures} />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="o-max">Calls at the same time</Label>
-            <Input id="o-max" type="number" min={0} max={1000} className="w-32" value={maxCalls} onChange={(e) => setMaxCalls(e.target.value)} />
-            <p className="text-xs text-muted-foreground">0 means no limit of its own.</p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-2">
+              <Label htmlFor="o-max">Calls at the same time</Label>
+              <Input id="o-max" type="number" min={0} max={1000} value={maxCalls} onChange={(e) => setMaxCalls(e.target.value)} />
+              <p className="text-xs text-muted-foreground">0 means no limit of its own.</p>
+            </div>
+            <div className="grid gap-2">
+              <Label>How they pay</Label>
+              <Select value={mode} onValueChange={(v) => setMode(v as BillingMode)}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="prepaid">Prepaid (balance)</SelectItem>
+                  <SelectItem value="postpaid">Postpaid (bill)</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {mode === "prepaid" ? "Add money under Billing & rates before they can call." : "Rates and credit limit under Billing & rates."}
+              </p>
+            </div>
           </div>
           <Separator />
           <p className="text-sm font-medium">First admin</p>
@@ -295,6 +317,7 @@ export default function OrgsPage() {
                   <TableHead className="hidden lg:table-cell">Products</TableHead>
                   <TableHead className="text-right">People</TableHead>
                   <TableHead className="text-right">Calls (30 days)</TableHead>
+                  <TableHead className="hidden text-right md:table-cell">Wallet</TableHead>
                   <TableHead className="w-28 pr-4" />
                 </TableRow>
               </TableHeader>
@@ -322,6 +345,12 @@ export default function OrgsPage() {
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{o.users}</TableCell>
                     <TableCell className="text-right tabular-nums">{o.calls_30d}</TableCell>
+                    <TableCell className="hidden text-right md:table-cell">
+                      <div className="tabular-nums">{balanceLabel(o.billing).value}</div>
+                      <div className={o.billing.blocked ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                        {o.billing.blocked ? "calls paused" : `${o.billing.mode} · ${balanceLabel(o.billing).label.toLowerCase()}`}
+                      </div>
+                    </TableCell>
                     <TableCell className="pr-4">
                       <div className="flex justify-end gap-1">
                         <Button variant="ghost" size="icon" aria-label={`Edit ${o.name}`} onClick={() => setEditing(o)}>

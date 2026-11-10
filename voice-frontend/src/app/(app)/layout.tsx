@@ -1,5 +1,5 @@
 import { MeProvider } from "@/components/account/me-provider";
-import { SuspendedBanner } from "@/components/account/suspended-banner";
+import { BillingBanner, SuspendedBanner } from "@/components/account/suspended-banner";
 import { AppSidebar } from "@/components/app-sidebar";
 import { ThemeToggle } from "@/components/theme-provider";
 import { Separator } from "@/components/ui/separator";
@@ -21,6 +21,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
           </header>
           <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 p-4 md:p-6">
             <SuspendedBanner />
+            <BillingBanner />
             {children}
           </main>
         </SidebarInset>

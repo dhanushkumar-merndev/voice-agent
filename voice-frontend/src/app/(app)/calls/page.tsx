@@ -11,7 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
-import { dateTime, duration, humanize, languageName, ms } from "@/lib/format";
+import { dateTime, duration, humanize, languageName, ms, rupees } from "@/lib/format";
 import type { Agent, CallList } from "@/lib/types";
 
 const PAGE = 25;
@@ -101,7 +101,7 @@ export default function CallsPage() {
                   <TableHead>Interest</TableHead>
                   <TableHead className="text-right">Length</TableHead>
                   <TableHead className="hidden text-right sm:table-cell">Response</TableHead>
-                  <TableHead className="text-right">Cost (before GST)</TableHead>
+                  <TableHead className="text-right">Charge</TableHead>
                   <TableHead className="hidden pr-4 text-right md:table-cell">Placed</TableHead>
                 </TableRow>
               </TableHeader>
@@ -125,8 +125,13 @@ export default function CallsPage() {
                     <TableCell className="text-right tabular-nums">{duration(c.duration_secs)}</TableCell>
                     <TableCell className="hidden text-right tabular-nums sm:table-cell">{ms(c.voice_to_voice_p50_ms)}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      <Money excl={c.cost_excl_gst} incl={c.cost_incl_gst} />
-                      {c.telephony_pending && <div className="text-xs text-muted-foreground">phone pending</div>}
+                      {c.charge !== null ? rupees(c.charge) : c.charge_pending ? <span className="text-muted-foreground">pending</span> : "—"}
+                      {c.cost_excl_gst !== undefined && (
+                        <div className="text-xs text-muted-foreground">
+                          cost <Money excl={c.cost_excl_gst} incl={c.cost_incl_gst} />
+                          {c.telephony_pending && " · phone pending"}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="hidden pr-4 text-right text-sm text-muted-foreground md:table-cell">{dateTime(c.created_at)}</TableCell>
                   </TableRow>

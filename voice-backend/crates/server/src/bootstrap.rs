@@ -234,6 +234,7 @@ pub fn spawn_housekeeping(state: &AppState) {
                 tracing::info!(removed, "swept stale call slots");
             }
             close_abandoned_calls(&s).await;
+            crate::services::billing::charge_missed(&s).await;
             if let Err(e) = sqlx::query("DELETE FROM auth_sessions WHERE expires_at < now()")
                 .execute(&s.db)
                 .await

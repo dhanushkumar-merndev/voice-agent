@@ -305,6 +305,12 @@ pub async fn create(
             "`max_duration_secs` must be between 10 and 3600",
         ));
     }
+    // A prepaid balance (or a credit limit) also caps how long the call may run.
+    let max_duration =
+        match super::billing::can_start_call(&state.db, tenant, super::billing::Kind::Ai).await? {
+            Some(affordable) => max_duration.min(affordable.max(10)),
+            None => max_duration,
+        };
     if !simulated {
         check_call_hours(&cfg.call_hours)?;
         if state.plivo.is_none() || cfg.plivo.from_number.is_none() {

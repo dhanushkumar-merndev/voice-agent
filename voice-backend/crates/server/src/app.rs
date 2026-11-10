@@ -26,7 +26,7 @@ const API_TIMEOUT: Duration = Duration::from_secs(45);
 use crate::{
     error::ApiError,
     middleware::{authenticate, track_http},
-    routes::{admin, agents, api_keys, auth, calls, health, kb, plivo, stats, users},
+    routes::{admin, agents, api_keys, auth, billing, calls, health, kb, plivo, stats, users},
     state::AppState,
 };
 
@@ -60,6 +60,19 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/admin/orgs/{id}",
             get(admin::get_org).put(admin::update_org),
         )
+        .route(
+            "/v1/admin/orgs/{id}/billing",
+            get(billing::get_org_billing).put(billing::update_org_billing),
+        )
+        .route("/v1/admin/orgs/{id}/credits", post(billing::add_credit))
+        .route(
+            "/v1/admin/billing/rates",
+            get(billing::get_rates).put(billing::put_rates),
+        )
+        .route("/v1/admin/billing/overview", get(billing::overview))
+        .route("/v1/billing", get(billing::summary))
+        .route("/v1/billing/ledger", get(billing::ledger))
+        .route("/v1/billing/statement.csv", get(billing::statement))
         .route("/v1/calls", post(calls::create_call).get(calls::list_calls))
         .route("/v1/calls/{id}", get(calls::get_call))
         .route("/v1/calls/{id}/hangup", post(calls::hangup_call))

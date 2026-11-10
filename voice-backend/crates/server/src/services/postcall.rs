@@ -84,6 +84,7 @@ pub async fn finalize(state: &AppState, slot: &CallSlot, outcome: CallOutcome) {
     if let Err(e) = persist(state, slot, &outcome).await {
         tracing::error!(call = %slot.id, error = %e, "could not persist call outcome");
     }
+    super::billing::charge_call(&state.db, slot.id).await;
     state.calls.remove(slot.id);
     metrics::counter!(metric_names::CALLS_TOTAL, "outcome" => outcome.end_reason.clone())
         .increment(1);

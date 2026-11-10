@@ -211,6 +211,10 @@ pub fn required_perm(method: &Method, route: &str) -> Perm {
     if route.starts_with("/v1/admin/") || route == "/v1/costs" {
         return Perm::Platform;
     }
+    // The wallet and statements are for the organisation's admins.
+    if route.starts_with("/v1/billing") {
+        return Perm::Manage;
+    }
     match route {
         "/v1/me" | "/v1/me/password" | "/v1/auth/logout" | "/v1/ping" => return Perm::Read,
         // A search is a read, even though it is a POST.
@@ -758,6 +762,11 @@ mod tests {
         );
         assert_eq!(required_perm(&get, "/v1/admin/orgs"), Perm::Platform);
         assert_eq!(required_perm(&get, "/v1/costs"), Perm::Platform);
+        assert_eq!(required_perm(&get, "/v1/billing"), Perm::Manage);
+        assert_eq!(
+            required_perm(&get, "/v1/billing/statement.csv"),
+            Perm::Manage
+        );
         assert_eq!(required_perm(&post, "/v1/auth/logout"), Perm::Read);
     }
 

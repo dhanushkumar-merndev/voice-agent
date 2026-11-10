@@ -60,6 +60,32 @@ export function DailySpendChart({ daily }: { daily: Stats["daily"] }) {
   );
 }
 
+const chargeConfig = { charged: { label: "Charged", color: "var(--chart-1)" } } satisfies ChartConfig;
+
+/** What the organisation was charged per day, GST included. */
+export function DailyChargeChart({ daily }: { daily: Stats["daily"] }) {
+  return (
+    <ChartContainer config={chargeConfig} className="aspect-auto h-64 w-full">
+      <BarChart data={daily} margin={{ left: 4, right: 4, top: 8 }} barCategoryGap="20%">
+        <CartesianGrid vertical={false} strokeWidth={1} />
+        <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={shortDate} />
+        <YAxis tickLine={false} axisLine={false} width={48} tickFormatter={(v: number) => `₹${v}`} />
+        <ChartTooltip
+          cursor={{ fillOpacity: 0.5 }}
+          content={
+            <ChartTooltipContent
+              hideIndicator
+              labelFormatter={(_, p) => shortDate(String(p?.[0]?.payload?.date ?? ""))}
+              formatter={(value) => <span className="font-mono font-medium tabular-nums">{inr(Number(value))}</span>}
+            />
+          }
+        />
+        <Bar dataKey="charged" fill="var(--color-charged)" maxBarSize={MAX_BAR} isAnimationActive={false} radius={[4, 4, 0, 0]} />
+      </BarChart>
+    </ChartContainer>
+  );
+}
+
 const callsConfig = { calls: { label: "Calls", color: "var(--chart-1)" } } satisfies ChartConfig;
 
 /** Calls placed per day (single series: the card title names it). */

@@ -40,6 +40,9 @@ async function forward(request: NextRequest, ctx: RouteContext<"/api/v1/[...path
     const out = new Headers();
     const type = upstream.headers.get("content-type");
     if (type) out.set("content-type", type);
+    // Downloads (the billing statement) keep their file name.
+    const disposition = upstream.headers.get("content-disposition");
+    if (disposition) out.set("content-disposition", disposition);
     out.set("cache-control", "no-store");
     return new Response(upstream.status === 204 ? null : upstream.body, {
       status: upstream.status,

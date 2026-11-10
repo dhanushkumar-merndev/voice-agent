@@ -9,11 +9,13 @@ import {
   Building2Icon,
   ChevronsUpDownIcon,
   KeyRoundIcon,
+  LandmarkIcon,
   LayoutDashboardIcon,
   LogOutIcon,
   PhoneCallIcon,
   PhoneOutgoingIcon,
   UsersIcon,
+  WalletIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -58,8 +60,10 @@ const WORK: NavItem[] = [
 
 const SETTINGS: NavItem[] = [
   { href: "/team", label: "Team", icon: UsersIcon, show: canManage },
+  { href: "/billing", label: "Billing", icon: WalletIcon, show: canManage },
   { href: "/settings/api", label: "API keys", icon: KeyRoundIcon, show: canManage },
   { href: "/admin/orgs", label: "Organisations", icon: Building2Icon, show: (me) => !!me?.platform },
+  { href: "/admin/billing", label: "Billing & rates", icon: LandmarkIcon, show: (me) => !!me?.platform },
 ];
 
 /** The nav links; the current page is read at request time, so it streams in. */

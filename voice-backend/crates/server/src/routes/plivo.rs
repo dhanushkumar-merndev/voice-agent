@@ -19,7 +19,7 @@ use telephony::{signature, xml};
 
 use crate::{
     error::{ApiError, ApiResult},
-    services::{calls, crm, postcall, util::stream_token},
+    services::{billing, calls, crm, postcall, util::stream_token},
     state::AppState,
 };
 
@@ -171,6 +171,8 @@ pub async fn hangup(
     .execute(&state.db)
     .await
     .map_err(AppError::from)?;
+    // Plivo's duration is what it bills, so charge from it when it arrives first.
+    billing::charge_call(&state.db, id).await;
     // Unanswered calls never stream: drop the slot (and any prewarmed sockets).
     let streaming = state
         .calls

@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use crate::{
     error::ApiResult,
-    services::auth::{self, Actor, LoginRequest, Principal},
+    services::auth::{self, Actor, LoginRequest, Perm, Principal},
+    services::billing,
     state::AppState,
 };
 
@@ -63,7 +64,15 @@ pub async fn me(State(state): State<AppState>, p: Principal) -> ApiResult<Json<V
     } else {
         Value::Null
     };
+    // Admins see the wallet; everyone learns when calls are blocked for money.
+    let acct = billing::account(&state.db, p.tenant).await?;
+    let billing = if p.can(Perm::Manage) {
+        acct.json()
+    } else {
+        json!({ "mode": acct.mode, "low": acct.low(), "blocked": acct.blocked(billing::Kind::Ai) })
+    };
     Ok(Json(json!({
+        "billing": billing,
         "role": p.role(),
         "platform": p.is_platform(),
         "user": user,

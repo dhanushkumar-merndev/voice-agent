@@ -23,9 +23,13 @@ export interface CallSummary {
   voice_to_voice_p50_ms: number | null;
   review_score: number | null;
   rating: Rating | null;
-  cost_excl_gst: number;
-  cost_incl_gst: number;
-  telephony_pending: boolean;
+  /** What the organisation was charged, GST included; null until priced. */
+  charge: number | null;
+  charge_pending: boolean;
+  /** Real cost: platform admin only. */
+  cost_excl_gst?: number;
+  cost_incl_gst?: number;
+  telephony_pending?: boolean;
 }
 
 export interface CallList {
@@ -99,12 +103,15 @@ export interface CallDetail {
     tts_first_byte_ms: Percentiles;
     per_turn: TurnLatency[];
   };
-  usage: {
+  charge: CallCharge;
+  /** Platform admin only. */
+  usage?: {
     stt_seconds: number;
     tts_chars: number;
     llm: Record<string, { prompt_tokens?: number; cached_prompt_tokens?: number; completion_tokens?: number }>;
   };
-  cost: {
+  /** What the call really cost: platform admin only. */
+  cost?: {
     ai: {
       stt: number;
       tts: number;
@@ -131,6 +138,31 @@ export interface CallDetail {
     gst_percent: number;
     total_incl_gst: number;
   };
+}
+
+export type ChargeKind = "ai" | "staff" | "ivr";
+
+export interface ChargeLine {
+  kind: ChargeKind;
+  label: string;
+  secs: number;
+  billed_secs: number;
+  rate_per_min: number;
+  amount: number;
+}
+
+/** What the organisation pays for a call. */
+export interface CallCharge {
+  /** GST included; null while the call is live or not yet priced. */
+  total: number | null;
+  pending: boolean;
+  lines: ChargeLine[];
+  pulse_secs?: number;
+  subtotal?: number;
+  gst_percent?: number;
+  gst?: number;
+  /** Placed before billing started: not charged. */
+  before_billing?: boolean;
 }
 
 /** A person's verdict on a call: 1 good, -1 bad. */
@@ -198,12 +230,15 @@ export interface Stats {
     avg_call_secs: number | null;
     appointments_booked: number;
     active_calls: number;
-    stt_seconds: number;
-    tts_chars: number;
+    stt_seconds?: number;
+    tts_chars?: number;
     reviewed_calls: number;
     avg_review_score: number | null;
   };
-  cost: {
+  /** What the organisation was charged, GST included. */
+  charges: { total: number; per_answered_call: number | null; per_talk_minute: number | null };
+  /** Real cost: platform admin only. */
+  cost?: {
     ai: { stt: number; tts: number; llm: number; extraction: number; review: number; stt_retranscribe: number; tts_greeting: number; total: number };
     /** Spend that belongs to no single call. */
     other: { tts_cache: number; prompt_edit: number; total: number };
@@ -228,9 +263,10 @@ export interface Stats {
     calls: number;
     answered: number;
     talk_minutes: number;
-    ai_cost: number;
-    telephony_cost: number;
-    cost_incl_gst: number;
+    charged: number;
+    ai_cost?: number;
+    telephony_cost?: number;
+    cost_incl_gst?: number;
   }[];
   by_agent: {
     agent_id: string | null;
@@ -238,8 +274,9 @@ export interface Stats {
     calls: number;
     answered: number;
     talk_minutes: number;
-    cost_excl_gst: number;
-    cost_incl_gst: number;
+    charged: number;
+    cost_excl_gst?: number;
+    cost_incl_gst?: number;
     appointments: number;
     avg_review_score: number | null;
   }[];
@@ -361,6 +398,93 @@ export interface Me {
   org: Org;
   orgs: { id: string; name: string; slug: string; status: string }[] | null;
   api_base_url: string;
+  /** Admins get the full account; staff only `mode`, `low` and `blocked`. */
+  billing: Partial<BillingAccount> & Pick<BillingAccount, "mode" | "low" | "blocked">;
+}
+
+export type BillingMode = "prepaid" | "postpaid";
+
+/** ₹ before GST. */
+export interface Rates {
+  ai_per_min: number;
+  staff_per_min: number;
+  ivr_per_min: number;
+  /** 60 = per started minute, 1 = per second. */
+  pulse_secs: number;
+  number_rental_per_month: number;
+  gst_percent: number;
+}
+
+export interface BillingAccount {
+  mode: BillingMode;
+  /** Prepaid: money left. Postpaid: negative = owed. */
+  balance: number;
+  /** Postpaid: how far below zero the balance may go; null = no limit. */
+  credit_limit: number | null;
+  /** What can still be spent; null = no limit. */
+  available: number | null;
+  low_balance: number;
+  low: boolean;
+  blocked: boolean;
+  /** Effective rates. */
+  rates: Rates;
+  /** The organisation's own overrides of the default card. */
+  custom_rates: Partial<Rates> | null;
+}
+
+export interface MonthUsage {
+  month: string;
+  charged_calls: number;
+  by_kind: { kind: ChargeKind; label: string; calls: number; minutes: number; billed_minutes: number; amount: number }[];
+  gst: number;
+  total: number;
+  credited: number;
+}
+
+export interface BillingSummary extends BillingAccount {
+  currency: "INR";
+  this_month: MonthUsage;
+}
+
+export type LedgerKind = "call" | "number_rental" | "topup" | "adjustment";
+
+export interface LedgerEntry {
+  id: string;
+  kind: LedgerKind;
+  /** Signed: charges negative. */
+  amount: number;
+  balance_after: number;
+  note: string;
+  at: string;
+  call_id: string | null;
+  to: string | null;
+  lead_name: string | null;
+  duration_secs: number | null;
+}
+
+export interface LedgerPage {
+  total: number;
+  limit: number;
+  offset: number;
+  entries: LedgerEntry[];
+}
+
+export interface BillingOverview {
+  month: string;
+  default_rates: Rates;
+  orgs: {
+    id: string;
+    name: string;
+    slug: string;
+    status: string;
+    account: BillingAccount;
+    calls: number;
+    charged: number;
+    charged_excl_gst: number;
+    real_cost_excl_gst: number;
+    margin_excl_gst: number;
+  }[];
+  totals: { charged: number; charged_excl_gst: number; real_cost_excl_gst: number; margin_excl_gst: number };
 }
 
 export interface User {
@@ -390,4 +514,5 @@ export interface OrgSummary extends Org {
   created_at: string;
   users: number;
   calls_30d: number;
+  billing: BillingAccount;
 }

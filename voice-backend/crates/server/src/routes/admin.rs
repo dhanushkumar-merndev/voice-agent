@@ -15,6 +15,7 @@ use crate::{
     error::ApiResult,
     routes::users,
     services::auth::{self, Principal},
+    services::billing,
     state::AppState,
 };
 
@@ -60,22 +61,27 @@ fn clean_features(raw: &Map<String, Value>) -> Result<Value, AppError> {
 /// `GET /v1/admin/orgs`: every organisation with people and recent calls.
 pub async fn list_orgs(State(state): State<AppState>, _p: Principal) -> ApiResult<Json<Value>> {
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(Uuid, String, String, String, Value, i32, chrono::DateTime<chrono::Utc>, i64, i64)> =
+    let rows: Vec<(Uuid, String, String, String, Value, i32, chrono::DateTime<chrono::Utc>, i64, i64, String, i64, Option<i64>, i64, Option<Value>)> =
         sqlx::query_as(
             "SELECT t.id, t.name, t.slug, t.status, t.features, t.max_concurrent_calls, t.created_at, \
                (SELECT count(*) FROM users u WHERE u.tenant_id = t.id), \
-               (SELECT count(*) FROM calls c WHERE c.tenant_id = t.id AND c.created_at > now() - interval '30 days') \
+               (SELECT count(*) FROM calls c WHERE c.tenant_id = t.id AND c.created_at > now() - interval '30 days'), \
+               t.billing_mode, t.balance_paise, t.credit_limit_paise, t.low_balance_paise, t.rates \
              FROM tenants t ORDER BY t.created_at",
         )
         .fetch_all(&state.db)
         .await
         .map_err(AppError::from)?;
+    let default = billing::default_rates(&state.db).await?;
     let orgs: Vec<Value> = rows
         .into_iter()
         .map(|r| {
+            let acct =
+                billing::Account::from_row((r.9, r.3.clone(), r.10, r.11, r.12, r.13), &default);
             json!({
                 "id": r.0, "name": r.1, "slug": r.2, "status": r.3, "features": r.4,
                 "max_concurrent_calls": r.5, "created_at": r.6, "users": r.7, "calls_30d": r.8,
+                "billing": acct.json(),
             })
         })
         .collect();
@@ -94,6 +100,9 @@ struct CreateOrg {
     /// `{username, display_name, password, phone?}` for the first admin.
     #[serde(default)]
     admin: Option<Value>,
+    /// `prepaid` (default: calls need a balance) or `postpaid`.
+    #[serde(default)]
+    billing_mode: Option<String>,
 }
 
 /// `POST /v1/admin/orgs`: a new organisation, optionally with its first admin.
@@ -116,15 +125,21 @@ pub async fn create_org(
     if !(0..=1000).contains(&max) {
         return Err(AppError::bad_request("`max_concurrent_calls` must be 0-1000").into());
     }
+    let mode = req.billing_mode.as_deref().unwrap_or("prepaid");
+    if mode != "prepaid" && mode != "postpaid" {
+        return Err(AppError::bad_request("`billing_mode` must be prepaid or postpaid").into());
+    }
     let id = TenantId::new();
     sqlx::query(
-        "INSERT INTO tenants (id, name, slug, features, max_concurrent_calls) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO tenants (id, name, slug, features, max_concurrent_calls, billing_mode) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id.0)
     .bind(name)
     .bind(&slug)
     .bind(&features)
     .bind(max)
+    .bind(mode)
     .execute(&state.db)
     .await
     .map_err(|e| match &e {

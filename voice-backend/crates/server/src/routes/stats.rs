@@ -9,7 +9,11 @@ use chrono::{Duration as ChronoDuration, NaiveDate, Timelike, Utc};
 use common::{ids::TenantId, AppError};
 use serde_json::{json, Value};
 
-use crate::{error::ApiResult, services::auth::Principal, state::AppState};
+use crate::{
+    error::ApiResult,
+    services::{auth::Principal, billing},
+    state::AppState,
+};
 
 /// Query for [`stats`].
 #[derive(Debug, serde::Deserialize)]
@@ -37,6 +41,7 @@ struct Totals {
     tts_chars: i64,
     reviewed: i64,
     avg_review_score: Option<f64>,
+    charged: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -47,6 +52,7 @@ struct Day {
     talk_secs: i64,
     ai: f64,
     telephony: f64,
+    charged: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -124,7 +130,8 @@ pub async fn stats(
            count(*) FILTER (WHERE answered_at IS NOT NULL AND telephony_cost_inr IS NULL) AS telephony_pending, \
            COALESCE(sum(stt_seconds), 0) AS stt_seconds, \
            COALESCE(sum(tts_chars), 0)::int8 AS tts_chars, \
-           count(review_score) AS reviewed, avg(review_score)::float8 AS avg_review_score \
+           count(review_score) AS reviewed, avg(review_score)::float8 AS avg_review_score, \
+           COALESCE(sum(charge_paise), 0)::int8 AS charged \
          FROM calls WHERE {window}"
     ))
     .bind(p.tenant.0)
@@ -136,7 +143,8 @@ pub async fn stats(
     let rows: Vec<Day> = sqlx::query_as(&format!(
         "SELECT (created_at AT TIME ZONE 'Asia/Kolkata')::date AS day, count(*) AS calls, \
            count(answered_at) AS answered, COALESCE(sum(duration_secs), 0)::int8 AS talk_secs, \
-           COALESCE(sum(cost_inr), 0) AS ai, COALESCE(sum(telephony_cost_inr), 0) AS telephony \
+           COALESCE(sum(cost_inr), 0) AS ai, COALESCE(sum(telephony_cost_inr), 0) AS telephony, \
+           COALESCE(sum(charge_paise), 0)::int8 AS charged \
          FROM calls WHERE {window} GROUP BY 1 ORDER BY 1"
     ))
     .bind(p.tenant.0)
@@ -155,6 +163,8 @@ pub async fn stats(
     .await
     .map_err(AppError::from)?;
     let gst = 1.0 + state.assets.pricing.telephony.gst_percent / 100.0;
+    // What calls really cost is the platform's business; organisations see charges.
+    let platform = p.is_platform();
     let series: Vec<Value> = (0..days)
         .map(|i| {
             let day = first + ChronoDuration::days(i);
@@ -163,15 +173,20 @@ pub async fn stats(
                 .iter()
                 .find(|(d, _)| *d == day)
                 .map_or(0.0, |(_, v)| *v);
-            json!({
+            let mut v = json!({
                 "date": day,
                 "calls": d.map_or(0, |d| d.calls),
                 "answered": d.map_or(0, |d| d.answered),
                 "talk_minutes": inr(d.map_or(0, |d| d.talk_secs) as f64 / 60.0),
-                "ai_cost": inr(d.map_or(0.0, |d| d.ai) + other),
-                "telephony_cost": inr(d.map_or(0.0, |d| d.telephony)),
-                "cost_incl_gst": inr((d.map_or(0.0, |d| d.ai + d.telephony) + other) * gst),
-            })
+                "charged": billing::inr(d.map_or(0, |d| d.charged)),
+            });
+            if platform {
+                v["ai_cost"] = json!(inr(d.map_or(0.0, |d| d.ai) + other));
+                v["telephony_cost"] = json!(inr(d.map_or(0.0, |d| d.telephony)));
+                v["cost_incl_gst"] =
+                    json!(inr((d.map_or(0.0, |d| d.ai + d.telephony) + other) * gst));
+            }
+            v
         })
         .collect();
 
@@ -205,7 +220,7 @@ pub async fn stats(
     .map_err(AppError::from)?;
 
     #[allow(clippy::type_complexity)]
-    let agents: Vec<(Option<uuid::Uuid>, Option<String>, i64, i64, i64, f64, i64, Option<f64>)> =
+    let agents: Vec<(Option<uuid::Uuid>, Option<String>, i64, i64, i64, f64, i64, Option<f64>, i64)> =
         sqlx::query_as(
             "SELECT c.agent_id, g.name, count(*), count(c.answered_at), \
                COALESCE(sum(c.duration_secs), 0)::int8, \
@@ -213,7 +228,7 @@ pub async fn stats(
                (SELECT count(*) FROM appointments a JOIN calls x ON x.id = a.call_id \
                   WHERE x.agent_id IS NOT DISTINCT FROM c.agent_id AND x.tenant_id = $1 \
                     AND x.created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata'), \
-               avg(c.review_score)::float8 \
+               avg(c.review_score)::float8, COALESCE(sum(c.charge_paise), 0)::int8 \
              FROM calls c LEFT JOIN agents g ON g.id = c.agent_id \
              WHERE c.tenant_id = $1 AND c.created_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata' \
              GROUP BY c.agent_id, g.name ORDER BY 3 DESC",
@@ -225,18 +240,22 @@ pub async fn stats(
         .map_err(AppError::from)?;
     let by_agent: Vec<Value> = agents
         .iter()
-        .map(|(id, name, calls, answered, secs, cost, booked, score)| {
-            json!({
+        .map(|(id, name, calls, answered, secs, cost, booked, score, charged)| {
+            let mut v = json!({
                 "agent_id": id,
                 "name": name.clone().unwrap_or_else(|| if id.is_some() { "(deleted agent)".into() } else { "(no agent)".into() }),
                 "calls": calls,
                 "answered": answered,
                 "talk_minutes": inr(*secs as f64 / 60.0),
-                "cost_excl_gst": inr(*cost),
-                "cost_incl_gst": inr(cost * gst),
+                "charged": billing::inr(*charged),
                 "appointments": booked,
                 "avg_review_score": score.map(|s| (s * 10.0).round() / 10.0),
-            })
+            });
+            if platform {
+                v["cost_excl_gst"] = json!(inr(*cost));
+                v["cost_incl_gst"] = json!(inr(cost * gst));
+            }
+            v
         })
         .collect();
     let by_status = group_counts(&state, p.tenant, "status", first).await?;
@@ -262,7 +281,7 @@ pub async fn stats(
     let calls_excl = t.ai + t.telephony;
     let excl = calls_excl + other.total;
     let rental = state.assets.pricing.telephony.number_rental_inr_per_month;
-    Ok(Json(json!({
+    let mut out = json!({
         "currency": "INR",
         "from": first,
         "to": today,
@@ -315,7 +334,23 @@ pub async fn stats(
         "by_language": by_language,
         "by_end_reason": by_end_reason,
         "by_interest": by_interest,
-    })))
+        // What the organisation was charged for these calls, GST included.
+        "charges": {
+            "total": billing::inr(t.charged),
+            "per_answered_call": (t.answered > 0).then(|| billing::inr(t.charged / t.answered)),
+            "per_talk_minute": (talk_min > 0.0).then(|| inr(billing::inr(t.charged) / talk_min)),
+        },
+    });
+    if !platform {
+        if let Some(o) = out.as_object_mut() {
+            o.remove("cost");
+        }
+        if let Some(t) = out["totals"].as_object_mut() {
+            t.remove("stt_seconds");
+            t.remove("tts_chars");
+        }
+    }
+    Ok(Json(out))
 }
 
 /// `GET /v1/options`: personas, languages and voices, models and limits a

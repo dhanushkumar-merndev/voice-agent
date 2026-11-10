@@ -180,7 +180,8 @@ export function PromptAssistant({ prompt, onApply }: { prompt: string; onApply: 
                   <span className="text-destructive">−{removed}</span> lines ·{" "}
                 </>
               )}
-              {result.model} · ₹{result.cost_inr.toFixed(2)}
+              {result.model}
+              {result.cost_inr > 0 && ` · ₹${result.cost_inr.toFixed(2)}`}
             </span>
           </div>
           {tamper && (

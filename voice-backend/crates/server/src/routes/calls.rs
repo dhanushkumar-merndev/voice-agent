@@ -18,6 +18,7 @@ use crate::{
     error::{ApiError, ApiResult},
     services::auth::Principal,
     services::{
+        billing,
         calls::{self, CreateCall},
         idempotency::{self, Begin},
         training::{self, Feedback},
@@ -121,6 +122,25 @@ struct CallRow {
     review: Option<Value>,
     rating: Option<i16>,
     rating_note: Option<String>,
+    charge_paise: Option<i64>,
+    charge_breakdown: Option<Value>,
+}
+
+/// What the organisation is charged for a call (GST included): `total` is
+/// null until the call has ended and been priced.
+fn charge_json(paise: Option<i64>, breakdown: Option<&Value>, ended: bool) -> Value {
+    match paise {
+        Some(p) => {
+            let mut v = breakdown
+                .filter(|b| b.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({ "lines": [] }));
+            v["total"] = json!(billing::inr(p));
+            v["pending"] = json!(false);
+            v
+        }
+        None => json!({ "total": null, "pending": ended, "lines": [] }),
+    }
 }
 
 /// Rounds ₹ to paise precision for display.
@@ -284,7 +304,7 @@ pub async fn get_call(
         None => None,
     };
 
-    Ok(Json(json!({
+    let mut out = json!({
         "call_id": call.id,
         "status": call.status,
         "to": call.to_number,
@@ -335,14 +355,21 @@ pub async fn get_call(
             "tts_chars": call.tts_chars,
             "llm": call.llm_usage,
         },
-        "cost": cost_json(&call, state.assets.pricing.telephony.gst_percent),
-        "cost_inr": inr(call.cost_inr + call.telephony_cost_inr.unwrap_or(0.0)),
+        "charge": charge_json(call.charge_paise, call.charge_breakdown.as_ref(), call.ended_at.is_some()),
         // What the reviewer thought, and the lessons it suggested.
         "review": call.review,
         "lessons": lessons,
         "rating": call.rating,
         "rating_note": call.rating_note,
-    })))
+    });
+    // What the call really cost (providers, Plivo) is the platform's business.
+    if p.is_platform() {
+        out["cost"] = cost_json(&call, state.assets.pricing.telephony.gst_percent);
+        out["cost_inr"] = json!(inr(call.cost_inr + call.telephony_cost_inr.unwrap_or(0.0)));
+    } else if let Some(o) = out.as_object_mut() {
+        o.remove("usage");
+    }
+    Ok(Json(out))
 }
 
 /// Query for [`list_calls`].
@@ -381,6 +408,7 @@ struct ListRow {
     agent_name: Option<String>,
     review_score: Option<i16>,
     rating: Option<i16>,
+    charge_paise: Option<i64>,
     total: i64,
 }
 
@@ -401,7 +429,7 @@ pub async fn list_calls(
            (SELECT count(*) FROM appointments a WHERE a.call_id = c.id) AS appointments, \
            (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY l.first_audio_sent_ms) \
               FROM turn_latency l WHERE l.call_id = c.id) AS v2v_p50, \
-           c.agent_id, g.name AS agent_name, c.review_score, c.rating, count(*) OVER () AS total \
+           c.agent_id, g.name AS agent_name, c.review_score, c.rating, c.charge_paise, count(*) OVER () AS total \
          FROM calls c LEFT JOIN agents g ON g.id = c.agent_id \
          WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.status = $2) \
            AND ($5::uuid IS NULL OR c.agent_id = $5) \
@@ -416,6 +444,7 @@ pub async fn list_calls(
     .await
     .map_err(AppError::from)?;
     let gst = 1.0 + state.assets.pricing.telephony.gst_percent / 100.0;
+    let platform = p.is_platform();
     let total = rows.first().map_or(0, |r| r.total);
     Ok(Json(json!({
         "total": total,
@@ -423,7 +452,7 @@ pub async fn list_calls(
         "offset": offset,
         "calls": rows.iter().map(|r| {
             let excl = r.cost_inr + r.telephony_cost_inr.unwrap_or(0.0);
-            json!({
+            let mut v = json!({
                 "call_id": r.id,
                 "status": r.status,
                 "to": common::mask::mask_phone(&r.to_number),
@@ -444,10 +473,15 @@ pub async fn list_calls(
                 "voice_to_voice_p50_ms": r.v2v_p50.map(|v| v.round() as i64),
                 "review_score": r.review_score,
                 "rating": r.rating,
-                "cost_excl_gst": inr(excl),
-                "cost_incl_gst": inr(excl * gst),
-                "telephony_pending": r.telephony_cost_inr.is_none() && r.ended_at.is_some() && r.answered_at.is_some(),
-            })
+                "charge": r.charge_paise.map(billing::inr),
+                "charge_pending": r.charge_paise.is_none() && r.ended_at.is_some(),
+            });
+            if platform {
+                v["cost_excl_gst"] = json!(inr(excl));
+                v["cost_incl_gst"] = json!(inr(excl * gst));
+                v["telephony_pending"] = json!(r.telephony_cost_inr.is_none() && r.ended_at.is_some() && r.answered_at.is_some());
+            }
+            v
         }).collect::<Vec<_>>(),
     })))
 }

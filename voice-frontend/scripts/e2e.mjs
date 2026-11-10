@@ -83,7 +83,7 @@ check(r.status === 200 && r.json?.platform === true && Array.isArray(r.json?.org
 const signedIn = cookie;
 
 // --- pages ---------------------------------------------------------------------
-for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge", "/team", "/settings/api", "/admin/orgs"]) {
+for (const p of ["/", "/calls", "/calls/new", "/agents", "/agents/new", "/agents/import", "/knowledge", "/team", "/settings/api", "/admin/orgs", "/billing", "/admin/billing"]) {
   r = await req("GET", p);
   check(r.status === 200, `page ${p} renders`, String(r.status));
 }
@@ -218,6 +218,19 @@ r = await req("GET", "/api/v1/api-keys");
 check(r.json.keys.every((k) => !("key" in k)), "listed keys never include the secret");
 r = await req("DELETE", `/api/v1/api-keys/${keyId}`);
 check(r.status === 204, "API key revoked");
+
+// --- billing ---------------------------------------------------------------------
+r = await req("GET", "/api/v1/billing");
+check(r.status === 200 && typeof r.json?.balance === "number" && Array.isArray(r.json?.this_month?.by_kind), "billing summary", r.text?.slice(0, 200));
+check(typeof r.json?.rates?.ai_per_min === "number", "billing shows the rates");
+r = await req("GET", "/api/v1/billing/ledger?limit=5");
+check(r.status === 200 && Array.isArray(r.json?.entries), "billing ledger");
+r = await req("GET", "/api/v1/billing/statement.csv");
+check(r.status === 200 && /attachment/.test(r.headers.get("content-disposition") ?? "") && r.text.startsWith("date (IST)"), "statement downloads as CSV", String(r.status));
+r = await req("GET", "/api/v1/admin/billing/overview");
+check(r.status === 200 && Array.isArray(r.json?.orgs) && typeof r.json?.totals?.margin_excl_gst === "number", "platform billing overview with margins");
+r = await req("GET", "/api/v1/me");
+check(typeof r.json?.billing?.mode === "string", "me includes the billing state");
 
 r = await req("POST", "/api/auth/logout");
 check(r.status === 200, "sign out");

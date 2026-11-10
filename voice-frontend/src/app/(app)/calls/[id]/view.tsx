@@ -6,7 +6,7 @@ import { CalendarCheckIcon, DownloadIcon, PhoneOffIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { TurnLatencyChart } from "@/components/charts";
-import { ErrorAlert, InterestBadge, LoadingBlock, Money, PageHeader, StatusBadge } from "@/components/common";
+import { ErrorAlert, InterestBadge, LoadingBlock, PageHeader, StatusBadge } from "@/components/common";
 import { CallReviewCard } from "@/components/training";
 import {
   AlertDialog,
@@ -25,7 +25,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
-import { compact, dateTime, duration, humanize, inr, languageName, ms, time } from "@/lib/format";
+import { compact, dateTime, duration, humanize, inr, languageName, ms, rupees, time } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { CallDetail, LeadField } from "@/lib/types";
 
@@ -38,7 +38,8 @@ function refreshFor(c: CallDetail | undefined) {
   if (!c) return 3000;
   if (c.in_progress || ["queued", "ringing", "in_progress"].includes(c.status)) return 2000;
   const recent = c.ended_at && Date.now() - new Date(c.ended_at).getTime() < 5 * 60_000;
-  const pending = !c.extracted_fields || c.cost.telephony.pending || !c.recording_url || (c.answered_at !== null && !c.review);
+  const pending =
+    !c.extracted_fields || c.charge.pending || !!c.cost?.telephony.pending || !c.recording_url || (c.answered_at !== null && !c.review);
   return recent && pending ? 5000 : undefined;
 }
 
@@ -114,11 +115,7 @@ export function CallView({ id }: { id: string }) {
 
       <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Fact label="Length" value={duration(c.duration_secs)} sub={humanize(c.end_reason)} />
-        <Fact
-          label="Cost (before GST)"
-          value={<Money excl={c.cost.total_excl_gst} incl={c.cost.total_incl_gst} gstPercent={c.cost.gst_percent} />}
-          sub={c.cost.per_minute_excl_gst !== null ? `${inr(c.cost.per_minute_excl_gst)}/min · hover for incl. GST` : undefined}
-        />
+        <Fact label="Charge" value={c.charge.total === null ? "—" : rupees(c.charge.total)} sub={chargeSub(c)} />
         <Fact label="Response time" value={ms(c.latency.voice_to_voice_ms.p50)} sub={`median · p95 ${ms(c.latency.voice_to_voice_ms.p95)}`} />
         <Fact label="Language" value={languageName(c.detected_language ?? c.language)} sub={c.voice ?? undefined} />
       </div>
@@ -166,7 +163,8 @@ export function CallView({ id }: { id: string }) {
               </CardContent>
             </Card>
           )}
-          <Cost c={c} />
+          <Charge c={c} />
+          {c.cost && <Cost c={c} />}
         </div>
       </div>
 
@@ -351,12 +349,80 @@ function Lead({ c }: { c: CallDetail }) {
   );
 }
 
+function chargeSub(c: CallDetail): string | undefined {
+  const k = c.charge;
+  if (k.before_billing) return "placed before billing started";
+  if (k.total === null) return k.pending ? "calculating…" : c.ended_at ? undefined : "after the call ends";
+  return k.gst_percent ? `incl. ${k.gst_percent}% GST` : undefined;
+}
+
+/** Minutes for a billing line: whole minutes when billed per minute. */
+function billedLabel(secs: number, pulse?: number) {
+  if (pulse && pulse % 60 === 0) return `${secs / 60} min`;
+  return duration(secs);
+}
+
+/** What the organisation pays for this call. */
+function Charge({ c }: { c: CallDetail }) {
+  const k = c.charge;
+  if (k.total === null || k.before_billing) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Charge</CardTitle>
+        <CardDescription>
+          {k.pulse_secs === 60 ? "Billed per started minute" : k.pulse_secs === 1 ? "Billed per second" : `Billed in ${k.pulse_secs}-second steps`}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Table>
+          <TableBody>
+            {k.lines.length === 0 && (
+              <TableRow>
+                <TableCell className="py-1.5 text-muted-foreground" colSpan={2}>
+                  Not answered: no charge.
+                </TableCell>
+              </TableRow>
+            )}
+            {k.lines.map((l) => (
+              <TableRow key={l.kind}>
+                <TableCell className="py-1.5">
+                  {l.label}
+                  <div className="text-xs text-muted-foreground">
+                    {billedLabel(l.billed_secs, k.pulse_secs)} × {rupees(l.rate_per_min)}/min · talked {duration(l.secs)}
+                  </div>
+                </TableCell>
+                <TableCell className="py-1.5 text-right tabular-nums">{rupees(l.amount)}</TableCell>
+              </TableRow>
+            ))}
+            {k.lines.length > 0 && (
+              <>
+                <TableRow>
+                  <TableCell className="py-1.5">GST {k.gst_percent}%</TableCell>
+                  <TableCell className="py-1.5 text-right tabular-nums">{rupees(k.gst ?? 0)}</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell className="py-1.5 font-medium">Total</TableCell>
+                  <TableCell className="py-1.5 text-right font-semibold tabular-nums">{rupees(k.total)}</TableCell>
+                </TableRow>
+              </>
+            )}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** What the call really cost the platform (platform admin only). */
 function Cost({ c }: { c: CallDetail }) {
   const k = c.cost;
+  const usage = c.usage;
+  if (!k || !usage) return null;
   const rows: [string, number | null, string?][] = [
-    ["Speech-to-text", k.ai.stt, `${Math.round(c.usage.stt_seconds)}s audio`],
+    ["Speech-to-text", k.ai.stt, `${Math.round(usage.stt_seconds)}s audio`],
     ["Re-transcription", k.ai.stt_retranscribe],
-    ["Text-to-speech", k.ai.tts, `${compact(c.usage.tts_chars)} chars${k.ai.tts_cached_chars ? `, ${k.ai.tts_cached_chars} cached free` : ""}`],
+    ["Text-to-speech", k.ai.tts, `${compact(usage.tts_chars)} chars${k.ai.tts_cached_chars ? `, ${k.ai.tts_cached_chars} cached free` : ""}`],
     ["Greeting audio", k.ai.tts_greeting, k.ai.tts_greeting > 0 ? "new greeting, cached for next calls" : "cached, free"],
     ["LLM", k.ai.llm, k.ai.llm_estimated > 0 ? `incl. ${inr(k.ai.llm_estimated)} estimated for interrupted replies` : undefined],
     ["Lead extraction", k.ai.extraction],
@@ -374,8 +440,8 @@ function Cost({ c }: { c: CallDetail }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Cost</CardTitle>
-        <CardDescription>₹, before GST unless noted</CardDescription>
+        <CardTitle>Real cost</CardTitle>
+        <CardDescription>Only you see this · ₹, before GST unless noted</CardDescription>
       </CardHeader>
       <CardContent>
         <Table>

@@ -321,5 +321,10 @@ pub async fn edit_prompt(
 ) -> ApiResult<Json<EditResult>> {
     let req: EditRequest = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?;
-    Ok(Json(prompt_edit::edit(&state, p.tenant, req).await?))
+    let mut result = prompt_edit::edit(&state, p.tenant, req).await?;
+    // Provider costs are shown to the platform owner only.
+    if !p.is_platform() {
+        result.cost_inr = 0.0;
+    }
+    Ok(Json(result))
 }
