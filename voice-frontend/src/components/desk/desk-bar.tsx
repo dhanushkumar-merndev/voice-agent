@@ -250,7 +250,7 @@ export function CallStrip() {
   }
 
   return (
-    <div className={cn("fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full border px-4 py-2 shadow-lg", live ? "bg-card" : "bg-muted")}>
+    <div className={cn("fixed top-16 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 whitespace-nowrap md:top-[7px] rounded-full border px-4 py-2 shadow-lg", live ? "bg-card" : "bg-muted")}>
       <PhoneCallIcon className={cn("size-4", c.state === "connected" && "text-emerald-600 dark:text-emerald-400")} />
       <span className="text-sm">
         {CALL_TEXT[c.state]}
