@@ -60,6 +60,8 @@ services:
       S3_REGION: ap-south-1
       S3_FORCE_PATH_STYLE: "true"
       CALLS_RATE_LIMIT_PER_MIN: "100000"
+      # Speech-detection worker threads (server default: up to 4).
+      VAD_THREADS: ${STRESS_VAD_THREADS:-4}
       # Roughly what Sarvam takes, so calls stay open as long as real ones.
       FAKE_STT_FINAL_MS: ${FAKE_STT_FINAL_MS:-300}
       FAKE_LLM_FIRST_TOKEN_MS: ${FAKE_LLM_FIRST_TOKEN_MS:-450}
@@ -73,7 +75,7 @@ services:
     mem_limit: ${STRESS_MEM:-4g}
     memswap_limit: ${STRESS_MEM:-4g}
     ulimits:
-      nofile: 65536
+      nofile: 200000
     depends_on:
       postgres:
         condition: service_healthy
@@ -118,5 +120,7 @@ services:
     volumes:
       - ./samples/tones:/samples:ro
     networks: [offline]
+    # The fake callers get their own cap so a huge step cannot freeze your PC.
+    mem_limit: ${STRESS_LOAD_MEM:-12g}
     ulimits:
-      nofile: 65536
+      nofile: 200000

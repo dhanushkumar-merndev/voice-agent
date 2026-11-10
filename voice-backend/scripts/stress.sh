@@ -4,6 +4,11 @@
 #   scripts/stress.sh                       # 2 CPU / 4 GB, 1 → 300 calls
 #   SIZES="1:2g 2:4g 4:8g" scripts/stress.sh
 #   STEPS="1 10 25 50 100" scripts/stress.sh
+#   REPEAT=8 STEPS="100 1000 10000" scripts/stress.sh   # longer calls, for big steps
+#
+# Calls start at START_RATE per second (default 250), and each call plays
+# the caller turns REPEAT times (default 1, about 20 s a call), so for big
+# steps raise REPEAT until a call outlasts the ramp and all are live at once.
 #
 # Runs the real voice-server in Docker with CPU/RAM limits, fake Sarvam and
 # fake Plivo, on a network with no internet. Costs nothing: it refuses to
@@ -28,8 +33,12 @@ if ! docker image inspect voice-stress:latest >/dev/null 2>&1 || [[ ${REBUILD:-0
   docker build -t voice-stress:latest . >"$OUT/build.log" 2>&1 || fail "docker build failed, see $OUT/build.log"
 fi
 
+START_RATE=${START_RATE:-250}
+REPEAT=${REPEAT:-1}
 wav_args=()
-for w in $TURNS; do wav_args+=(--wav "$w"); done
+for _ in $(seq "$REPEAT"); do
+  for w in $TURNS; do wav_args+=(--wav "$w"); done
+done
 
 for size in $SIZES; do
   cpus=${size%%:*}
@@ -68,7 +77,7 @@ for size in $SIZES; do
       done ) >"$stats" &
     sampler=$!
     result=$("${COMPOSE[@]}" run --rm -T load --server http://voice-server:8080 \
-      --calls "$n" --spread-secs 5 "${wav_args[@]}" 2>"$OUT/load-${cpus}cpu-${n}.err" | grep '^RESULT ' | cut -c8- || true)
+      --calls "$n" --spread-secs "$(( n / START_RATE > 5 ? n / START_RATE : 5 ))" "${wav_args[@]}" 2>"$OUT/load-${cpus}cpu-${n}.err" | grep '^RESULT ' | cut -c8- || true)
     kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null || true
     [[ -n $result ]] || result='{"calls":'"$n"',"completed":0,"failed":'"$n"',"errors":["load tool crashed"]}'
     verdict=$(python3 -I scripts/stress_report.py step "$OUT" "$cpus" "$mem" "$n" "$stats" "$result")
