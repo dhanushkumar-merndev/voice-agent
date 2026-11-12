@@ -222,6 +222,7 @@ pub async fn build_state(
         auth: Arc::new(crate::services::auth::AuthService::new()),
         booking,
         desk: Arc::default(),
+        recordings: Arc::default(),
     }
 }
 
@@ -256,6 +257,17 @@ pub fn spawn_housekeeping(state: &AppState) {
     if state.plivo.is_some() {
         let s = state.clone();
         tokio::spawn(backfill_telephony_costs(s));
+        // Plivo's call record can take longer than the minute waited after
+        // hang-up; ask again every 10 minutes for two days.
+        let s = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(600));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                retry_telephony_costs(&s).await;
+            }
+        });
     }
     {
         let s = state.clone();
@@ -299,6 +311,27 @@ async fn close_abandoned_calls(state: &AppState) {
         }
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %e, "could not close abandoned calls"),
+    }
+}
+
+/// Calls whose phone cost did not arrive in the minute after hang-up.
+async fn retry_telephony_costs(state: &AppState) {
+    let rows: Vec<(uuid::Uuid, String)> = sqlx::query_as(
+        "SELECT id, plivo_call_uuid FROM calls WHERE telephony_cost_inr IS NULL \
+         AND answered_at IS NOT NULL AND plivo_call_uuid IS NOT NULL \
+         AND ended_at BETWEEN now() - interval '2 days' AND now() - interval '3 minutes' \
+         ORDER BY ended_at DESC LIMIT 20",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    for (id, uuid) in rows {
+        crate::services::postcall::fetch_telephony_cost(
+            state.clone(),
+            common::ids::CallId(id),
+            uuid,
+        )
+        .await;
     }
 }
 

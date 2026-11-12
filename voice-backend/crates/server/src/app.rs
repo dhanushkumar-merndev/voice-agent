@@ -28,7 +28,7 @@ use crate::{
     middleware::{authenticate, track_http},
     routes::{
         admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, mcp, metrics, plivo,
-        stats, users,
+        recordings, stats, users,
     },
     state::AppState,
 };
@@ -98,6 +98,17 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/desk/ticket", post(desk::ticket))
         .route("/v1/desk/calls", post(desk::click_to_call))
+        .route(
+            "/v1/recordings",
+            get(recordings::list)
+                .post(recordings::upload)
+                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/recordings/{id}",
+            axum::routing::delete(recordings::remove),
+        )
+        .route("/v1/recordings/{id}/audio", get(recordings::audio))
         .route("/v1/live", get(desk::live))
         .route(
             "/v1/hold-sound",

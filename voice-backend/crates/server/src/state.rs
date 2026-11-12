@@ -77,4 +77,6 @@ pub struct AppState {
     pub booking: Option<Arc<Booking>>,
     /// Staff presence and screen offers.
     pub desk: Arc<crate::services::desk::Desk>,
+    /// Organisations' recorded lines.
+    pub recordings: Arc<crate::services::recordings::Recordings>,
 }

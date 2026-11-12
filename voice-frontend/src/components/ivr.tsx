@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { RecordingControl } from "@/components/recording";
 import { errorMessage } from "@/lib/api";
 import type { Agent, IvrAction, IvrMenu } from "@/lib/types";
 
@@ -144,6 +145,7 @@ export function ActionPicker({
           aria-label="Message"
         />
       )}
+      {value?.type === "message" && value.text.trim() && <RecordingControl text={value.text} />}
       {value?.type === "voicemail" && (
         <Input
           placeholder="Custom prompt (optional); default: “Please leave your message after the tone.”"
@@ -152,6 +154,9 @@ export function ActionPicker({
           onChange={(e) => onChange({ ...value, prompt: e.target.value || undefined })}
           aria-label="Voicemail prompt"
         />
+      )}
+      {value?.type === "voicemail" && (
+        <RecordingControl text={value.prompt?.trim() || "Please leave your message after the tone. Press hash or hang up when you are done."} />
       )}
     </div>
   );

@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { ListTreeIcon, PencilIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
+import { CopyIcon, ListTreeIcon, PencilIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { canManage, useMe } from "@/components/account/me-provider";
 import { EmptyState, ErrorAlert, LoadingBlock, PageHeader } from "@/components/common";
 import { ActionPicker, ListenButton, actionReady, describeAction, type Targets } from "@/components/ivr";
+import { RecordingControl } from "@/components/recording";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -124,7 +125,10 @@ function MenuEditor({
           <div className="grid gap-2">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor="m-prompt">What callers hear</Label>
-              <ListenButton text={m.prompt} language={m.language} voice={m.voice} />
+              <span className="flex items-center gap-1">
+                <RecordingControl text={m.prompt} />
+                <ListenButton text={m.prompt} language={m.language} voice={m.voice} />
+              </span>
             </div>
             <Textarea
               id="m-prompt"
@@ -206,7 +210,10 @@ function MenuEditor({
             <ActionPicker idPrefix="noinput" value={m.no_input} onChange={(a) => a && set({ no_input: a as IvrAction })} targets={targets} excludeMenu={m.id} />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="m-invalid">For a key that is not listed</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="m-invalid">For a key that is not listed</Label>
+              <RecordingControl text={m.invalid_text.trim() || "Sorry, that is not an option."} />
+            </div>
             <Input id="m-invalid" maxLength={300} value={m.invalid_text} onChange={(e) => set({ invalid_text: e.target.value })} placeholder="Default: “Sorry, that is not an option.”" />
           </div>
           <SheetFooter className="px-0">
@@ -285,6 +292,15 @@ export default function IvrPage() {
                 <ListenButton text={m.prompt} language={m.language} voice={m.voice} />
                 <Button variant="ghost" size="icon-sm" aria-label={`Edit ${m.name}`} onClick={() => setEditing({ ...m })}>
                   <PencilIcon />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Duplicate ${m.name}`}
+                  title="Duplicate: start a new menu from this one (recordings carry over while the wording stays the same)"
+                  onClick={() => setEditing({ ...m, id: undefined, name: `${m.name} (copy)`.slice(0, 100) })}
+                >
+                  <CopyIcon />
                 </Button>
                 <Button variant="ghost" size="icon-sm" aria-label={`Delete ${m.name}`} onClick={() => setDeleting(m)}>
                   <Trash2Icon />

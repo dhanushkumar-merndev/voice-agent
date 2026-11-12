@@ -200,7 +200,9 @@ fn cost_json(call: &CallRow, gst_percent: f64) -> Value {
             "billed_secs": call.telephony_billed_secs,
             "rate_per_min": call.telephony_rate_inr_per_min,
             // Plivo's call record arrives shortly after hangup.
-            "pending": call.telephony_cost_inr.is_none() && call.ended_at.is_some(),
+            // Asked again for two days; after that it is not coming.
+            "pending": call.telephony_cost_inr.is_none()
+                && call.ended_at.is_some_and(|e| Utc::now() - e < chrono::Duration::days(2)),
             // Paid seconds after the call ended (billing blocks round up).
             "unused_paid_secs": call.telephony_billed_secs.zip(call.duration_secs).map(|(b, d)| (b - d).max(0)),
         },
@@ -530,7 +532,11 @@ pub async fn list_calls(
             if platform {
                 v["cost_excl_gst"] = json!(inr(excl));
                 v["cost_incl_gst"] = json!(inr(excl * gst));
-                v["telephony_pending"] = json!(r.telephony_cost_inr.is_none() && r.ended_at.is_some() && r.answered_at.is_some());
+                v["telephony_pending"] = json!(
+                    r.telephony_cost_inr.is_none()
+                        && r.answered_at.is_some()
+                        && r.ended_at.is_some_and(|e| Utc::now() - e < chrono::Duration::days(2))
+                );
             }
             v
         }).collect::<Vec<_>>(),

@@ -120,6 +120,53 @@ async fn until_closed(ws: &mut Ws, wait: Duration) -> bool {
     .is_ok()
 }
 
+/// Collects the audio the server plays until it closes the socket.
+async fn audio_until_closed(ws: &mut Ws, wait: Duration) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let mut heard = Vec::new();
+    let closed = tokio::time::timeout(wait, async {
+        while let Some(m) = ws.next().await {
+            match m {
+                Ok(Message::Text(t)) if t.contains("playAudio") => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if let Some(b64) = v["media"]["payload"].as_str() {
+                        heard.extend(
+                            base64::engine::general_purpose::STANDARD
+                                .decode(b64)
+                                .unwrap(),
+                        );
+                    }
+                }
+                Ok(Message::Close(_)) | Err(_) => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .is_ok();
+    closed.then_some(heard)
+}
+
+/// A 16-bit 8 kHz mono WAV.
+fn pcm_wav(samples: &[i16]) -> Vec<u8> {
+    let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&8000u32.to_le_bytes());
+    out.extend_from_slice(&16000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
 /// Polls the call row until `cond` holds.
 async fn wait_for_call(pool: &sqlx::PgPool, uuid: &str, cond: &str) -> Value {
     for _ in 0..100 {
@@ -272,6 +319,34 @@ async fn inbound_calls_route_through_the_ivr() {
     .await;
     assert!(xml.contains("<Hangup"), "{xml}");
 
+    // A recorded line: the hours message plays from the recording. The text
+    // matches whatever its case and spacing.
+    let (s, rec) = call(
+        &app,
+        "POST",
+        "/v1/recordings",
+        Some(ROOT),
+        &[],
+        Some(json!({
+            "text": "  We are open NINE to   five. ",
+            "audio": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, pcm_wav(&[9000; 8000])),
+        })),
+    )
+    .await;
+    assert_eq!(s, 201, "{rec}");
+    assert_eq!(rec["duration_ms"], 1000);
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/recordings",
+        Some(ROOT),
+        &[],
+        Some(json!({"text": "x", "audio": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"not a wav")})),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let marker = audio::mulaw::encode(9000);
+
     // Call 1: press 2 → message, then the call ends.
     let (s, xml) = webhook(
         &app,
@@ -309,9 +384,12 @@ async fn inbound_calls_route_through_the_ivr() {
     let mut ws = open_stream(port, &xml, "u-1").await;
     first_audio(&mut ws).await;
     press(&mut ws, "2").await;
+    let heard = audio_until_closed(&mut ws, Duration::from_secs(30))
+        .await
+        .expect("message call did not end");
     assert!(
-        until_closed(&mut ws, Duration::from_secs(30)).await,
-        "message call did not end"
+        heard.windows(4000).any(|w| w.iter().all(|&b| b == marker)),
+        "the recorded hours message was played"
     );
     let c = wait_for_call(&h.pool, "u-1", "charge_paise IS NOT NULL").await;
     assert_eq!(c["direction"], "inbound");
@@ -393,6 +471,32 @@ async fn inbound_calls_route_through_the_ivr() {
     .await
     .unwrap();
     assert!(n >= 2, "inbound calls were charged ({n})");
+
+    // Recordings: listed, playable, removable.
+    let (s, list) = call(&app, "GET", "/v1/recordings", Some(ROOT), &[], None).await;
+    assert_eq!(s, 200);
+    assert_eq!(list["recordings"][0]["text"], "We are open NINE to   five.");
+    let rec_id = rec["id"].as_str().unwrap();
+    let req = Request::builder()
+        .uri(format!("/v1/recordings/{rec_id}/audio"))
+        .header("authorization", format!("Bearer {ROOT}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "audio/wav");
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/recordings/{rec_id}"),
+        Some(ROOT),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (_, list) = call(&app, "GET", "/v1/recordings", Some(ROOT), &[], None).await;
+    assert_eq!(list["recordings"].as_array().unwrap().len(), 0);
 
     // Organisation view of its numbers.
     let (s, list) = call(&app, "GET", "/v1/numbers", Some(ROOT), &[], None).await;

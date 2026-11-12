@@ -34,10 +34,22 @@ const DeskContext = createContext<Desk | null>(null);
 /** Optional override when the browser reaches the backend at another address. */
 const WS_BASE = process.env.NEXT_PUBLIC_DESK_WS_BASE;
 
-function wsUrl(url: string): string {
-  if (!WS_BASE) return url;
+/** The ticket's URL, at `base` instead of its own address when given. */
+function wsUrl(url: string, base: string | null): string {
+  const b = WS_BASE ?? base;
+  if (!b) return url;
   const u = new URL(url);
-  return `${WS_BASE.replace(/\/$/, "")}${u.pathname}${u.search}`;
+  return `${b.replace(/\/$/, "")}${u.pathname}${u.search}`;
+}
+
+/** The local backend's address, when the dashboard runs on the same machine (see /api/desk/config). */
+async function directBase(): Promise<string | null> {
+  try {
+    const r = await fetch("/api/desk/config");
+    return r.ok ? ((await r.json()) as { ws_base: string | null }).ws_base : null;
+  } catch {
+    return null;
+  }
 }
 
 export function DeskProvider({ children }: { children: React.ReactNode }) {
@@ -69,14 +81,22 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
       wantOnline.current = sessionStorage.getItem("desk-online") === "1";
     } catch {}
 
+    let direct: string | null | undefined;
+
     async function open() {
       try {
+        if (direct === undefined) direct = await directBase();
         const t = await apiSend<{ url: string; has_phone: boolean }>("POST", "desk/ticket");
         if (stopped) return;
         setHasPhone(t.has_phone);
-        const ws = new WebSocket(wsUrl(t.url));
+        // Direct to the local backend when possible; every other try uses the
+        // public address too, in case only that one works.
+        const url = wsUrl(t.url, direct && attempt % 2 === 0 ? direct : null);
+        const ws = new WebSocket(url);
+        let opened = false;
         socket.current = ws;
         ws.onopen = () => {
+          opened = true;
           attempt = 0;
           setConnected(true);
           setError(null);
@@ -116,6 +136,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           setConnected(false);
           setOffer(null);
           if (socket.current === ws) socket.current = null;
+          if (!opened && !stopped && attempt >= 1) {
+            setError(`Can't reach the call server at ${new URL(url).host}. Is the backend running? Calls from outside also need the tunnel or domain in PUBLIC_BASE_URL.`);
+          }
           if (!stopped) {
             attempt += 1;
             retry = setTimeout(() => void open(), Math.min(15_000, 1000 * 2 ** attempt));

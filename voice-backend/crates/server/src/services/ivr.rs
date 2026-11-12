@@ -302,7 +302,8 @@ impl Speaker {
     }
 }
 
-/// Speech for `text` in `language` (cached after the first time). Returns
+/// The organisation's recording of `text`, else speech for it in
+/// `language` (cached after the first time). Returns
 /// the audio and what synthesizing it cost (0 when cached).
 pub(crate) async fn say(
     state: &AppState,
@@ -311,6 +312,10 @@ pub(crate) async fn say(
     voice: Option<&str>,
     text: &str,
 ) -> (Bytes, f64) {
+    // The organisation's own recording of this line wins.
+    if let Some(audio) = state.recordings.find(state, tenant, text).await {
+        return (audio, 0.0);
+    }
     let v = state
         .assets
         .voices

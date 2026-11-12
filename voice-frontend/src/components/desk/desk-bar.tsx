@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 export function DeskToggle() {
   const d = useDesk();
   if (!d.available) return null;
-  const label = !d.connected ? "Connecting…" : d.busy === "on_call" ? "On a call" : d.busy === "ringing" ? "Phone ringing" : d.online ? "Online" : "Offline";
+  const label = !d.connected ? (d.error ? "Can't connect" : "Connecting…") : d.busy === "on_call" ? "On a call" : d.busy === "ringing" ? "Phone ringing" : d.online ? "Online" : "Offline";
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -30,8 +30,10 @@ export function DeskToggle() {
           <Switch checked={d.online} disabled={!d.connected || !d.hasPhone} onCheckedChange={d.setOnline} aria-label="Take calls" />
         </label>
       </TooltipTrigger>
-      <TooltipContent>
-        {d.hasPhone
+      <TooltipContent className="max-w-xs">
+        {!d.connected && d.error
+          ? d.error
+          : d.hasPhone
           ? `Online: waiting calls are offered to you; we ring your mobile when you accept. ${d.callsToday} call${d.callsToday === 1 ? "" : "s"} today.`
           : "Add your mobile number first: account menu (bottom left) → My mobile number."}
       </TooltipContent>
