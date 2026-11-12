@@ -84,15 +84,19 @@ pub async fn finalize(state: &AppState, slot: &CallSlot, outcome: CallOutcome) {
     if let Err(e) = persist(state, slot, &outcome).await {
         tracing::error!(call = %slot.id, error = %e, "could not persist call outcome");
     }
+    let has_user_turns = outcome
+        .turns
+        .iter()
+        .any(|t| t.role == pipeline::Speaker::User);
+    if has_user_turns {
+        // Extraction and review follow; their cost is part of the charge.
+        postcall_started(state, slot.id).await;
+    }
     super::billing::charge_call(&state.db, slot.id).await;
     state.calls.remove(slot.id);
     metrics::counter!(metric_names::CALLS_TOTAL, "outcome" => outcome.end_reason.clone())
         .increment(1);
 
-    let has_user_turns = outcome
-        .turns
-        .iter()
-        .any(|t| t.role == pipeline::Speaker::User);
     if !has_user_turns {
         let state = state.clone();
         let id = slot.id;
@@ -119,6 +123,7 @@ pub async fn finalize(state: &AppState, slot: &CallSlot, outcome: CallOutcome) {
                     tracing::warn!(call = %id, error = %e, "call review failed");
                 }
             }
+            postcall_done(&state, id).await;
         });
     }
 }
@@ -506,6 +511,24 @@ pub(crate) async fn add_cost(
     .execute(&state.db)
     .await?;
     Ok(())
+}
+
+/// Marks a finished call's after-call work as running: the charge waits.
+pub async fn postcall_started(state: &AppState, call: CallId) {
+    let _ = sqlx::query("UPDATE calls SET postcall_pending = true WHERE id = $1")
+        .bind(call.0)
+        .execute(&state.db)
+        .await;
+}
+
+/// Marks a call's after-call work as done, and charges it if its phone
+/// cost is in.
+pub async fn postcall_done(state: &AppState, call: CallId) {
+    let _ = sqlx::query("UPDATE calls SET postcall_pending = false WHERE id = $1")
+        .bind(call.0)
+        .execute(&state.db)
+        .await;
+    super::billing::charge_call(&state.db, call).await;
 }
 
 /// Reads the phone charge for a finished call from Plivo's call detail

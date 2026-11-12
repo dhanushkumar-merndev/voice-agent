@@ -184,6 +184,8 @@ pub async fn run(state: &AppState, slot: &Arc<CallSlot>, plan: InboundPlan, mut 
                 let reason = if audio.is_empty() {
                     "caller_hangup"
                 } else {
+                    // Transcription and summary follow; the charge waits.
+                    postcall::postcall_started(state, slot.id).await;
                     "voicemail"
                 };
                 finish(state, slot, reason).await;
@@ -371,6 +373,11 @@ const VOICEMAIL_PIECE_SECS: usize = 28;
 /// Transcribes a voicemail, stores it as the caller's turn and writes the
 /// summary. Without Sarvam (fake mode) the turn says how long it was.
 async fn voicemail(state: &AppState, call: CallId, language: &str, audio: Vec<u8>) {
+    voicemail_work(state, call, language, audio).await;
+    postcall::postcall_done(state, call).await;
+}
+
+async fn voicemail_work(state: &AppState, call: CallId, language: &str, audio: Vec<u8>) {
     let secs = audio.len() as f64 / f64::from(audio::SAMPLE_RATE);
     let text = match transcribe(state, call, language, &audio).await {
         Some(t) if !t.trim().is_empty() => t,

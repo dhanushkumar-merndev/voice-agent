@@ -588,11 +588,14 @@ fn with_menu(menu: i64, kind: Kind, rest: i64) -> Vec<(Kind, i64)> {
 /// enough to charge. Plivo reports each phone leg's cost a little after
 /// hang-up (`telephony_billed_secs` is set with the customer leg's; a staff
 /// mobile leg has its own). Calls that were not answered, did not go
-/// through Plivo, or are 6 hours old are charged with what is known.
-const COSTS_KNOWN: &str = "(c.answered_at IS NULL OR c.plivo_call_uuid IS NULL \
+/// through Plivo, or are 6 hours old are charged with what is known. It
+/// also waits for after-call work (transcription, lead extraction, review),
+/// whose cost is part of the charge, for up to 15 minutes.
+const COSTS_KNOWN: &str = "((c.answered_at IS NULL OR c.plivo_call_uuid IS NULL \
      OR c.ended_at < now() - interval '6 hours' \
      OR (c.telephony_billed_secs IS NOT NULL AND NOT EXISTS (SELECT 1 FROM call_legs l \
-          WHERE l.call_id = c.id AND COALESCE(l.duration_secs, 0) > 0 AND l.telephony_cost_inr IS NULL)))";
+          WHERE l.call_id = c.id AND COALESCE(l.duration_secs, 0) > 0 AND l.telephony_cost_inr IS NULL))) \
+   AND (NOT c.postcall_pending OR c.ended_at < now() - interval '15 minutes'))";
 
 /// Charges a finished call once. Safe to call from every place a call can
 /// end; later calls do nothing. Errors are logged, and the housekeeping

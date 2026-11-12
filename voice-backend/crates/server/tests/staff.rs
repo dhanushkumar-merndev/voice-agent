@@ -250,6 +250,30 @@ fn path_of(url: &str) -> String {
     url.trim_start_matches("http://localhost:8080").to_owned()
 }
 
+/// Plays Plivo reporting both legs' phone cost after hang-up (the charge
+/// includes it, so it waits for this), then lets billing charge the call.
+async fn plivo_reports_costs(pool: &sqlx::PgPool, id: uuid::Uuid) {
+    wait_row(
+        pool,
+        "SELECT to_jsonb(c) FROM calls c WHERE id = $1 AND ended_at IS NOT NULL AND NOT postcall_pending",
+        id,
+    )
+    .await;
+    sqlx::query("UPDATE call_legs SET telephony_cost_inr = 0.43 WHERE call_id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE calls SET telephony_cost_inr = 0.86, telephony_billed_secs = 60 WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+    server::services::billing::charge_call(pool, common::ids::CallId(id)).await;
+}
+
 async fn wait_row(pool: &sqlx::PgPool, sql: &str, id: uuid::Uuid) -> Value {
     for _ in 0..100 {
         if let Some((v,)) = sqlx::query_as::<_, (Value,)>(sql)
@@ -487,6 +511,7 @@ async fn staff_take_calls_from_the_queue_and_by_click_to_call() {
             .fetch_one(&h.pool)
             .await
             .unwrap();
+    plivo_reports_costs(&h.pool, call_id.0).await;
     let c = wait_row(
         &h.pool,
         "SELECT to_jsonb(c) FROM calls c WHERE id = $1 AND charge_paise IS NOT NULL",
@@ -640,6 +665,7 @@ async fn staff_take_calls_from_the_queue_and_by_click_to_call() {
         plivo.lock().unwrap().hangups.contains(&"cust-2".to_owned()),
         "customer hung up"
     );
+    plivo_reports_costs(&h.pool, click_id).await;
     let c = wait_row(
         &h.pool,
         "SELECT to_jsonb(c) FROM calls c WHERE id = $1 AND charge_paise IS NOT NULL",

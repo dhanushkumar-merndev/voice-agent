@@ -612,6 +612,17 @@ pub async fn transcribe_staff_call(
     state: &AppState,
     call: CallId,
     connected: chrono::DateTime<chrono::Utc>,
+    tracks: Tracks,
+) {
+    postcall::postcall_started(state, call).await;
+    staff_after_call(state, call, connected, tracks).await;
+    postcall::postcall_done(state, call).await;
+}
+
+async fn staff_after_call(
+    state: &AppState,
+    call: CallId,
+    connected: chrono::DateTime<chrono::Utc>,
     mut tracks: Tracks,
 ) {
     tracks.customer.flush();
