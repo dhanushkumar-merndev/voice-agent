@@ -133,7 +133,7 @@
     @apply font-sans;
   }
 }
-/* Theme switch: the new theme blooms open in a flower shape while petals drift (see ThemeToggle). */
+/* Theme switch: the new theme is revealed by a growing circle (see ThemeToggle). */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -144,13 +144,4 @@
 }
 ::view-transition-new(root) {
   z-index: 2;
-}
-/* The petals sit above both snapshots and keep moving (the new view is live). */
-::view-transition-group(petals) {
-  z-index: 3;
-  animation: none;
-}
-::view-transition-new(petals),
-::view-transition-old(petals) {
-  animation: none;
 }
