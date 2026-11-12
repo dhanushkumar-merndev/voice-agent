@@ -286,8 +286,8 @@ async fn calls_in_progress_cannot_overdraw_a_prepaid_wallet() {
     let owner = body["token"].as_str().unwrap().to_owned();
     let (acme_id, acme) = org(app, &owner, "acme").await;
     let tenant = TenantId(acme_id.parse().unwrap());
-    // Default rates: an AI minute is Rs 6 + 18% GST = Rs 7.08, per started minute.
-    top_up(app, &owner, &acme_id, 20).await;
+    // Default rates: an AI minute holds Rs 1 fee + about Rs 1 cost, + 18% GST = Rs 2.36.
+    top_up(app, &owner, &acme_id, 5).await;
 
     // Ten calls asked for at the same moment: the wallet pays for two.
     let ids: Vec<CallId> = (0..10).map(|_| CallId::new()).collect();
@@ -302,8 +302,8 @@ async fn calls_in_progress_cannot_overdraw_a_prepaid_wallet() {
         .filter(|(_, r)| r.is_ok())
         .map(|(id, _)| *id)
         .collect();
-    assert_eq!(started.len(), 2, "Rs 20 is two one-minute calls, not ten");
-    assert_eq!(h.state.calls.held(tenant), 1416);
+    assert_eq!(started.len(), 2, "Rs 5 is two one-minute calls, not ten");
+    assert_eq!(h.state.calls.held(tenant), 472);
     let refused = results.iter().find_map(|r| r.as_ref().err()).unwrap();
     assert!(
         refused.public_message().contains("set aside"),
@@ -311,8 +311,8 @@ async fn calls_in_progress_cannot_overdraw_a_prepaid_wallet() {
         refused.public_message()
     );
     let (_, body) = call(app, "GET", "/v1/billing", Some(&acme), &[], None).await;
-    assert_eq!(body["held"], 14.16, "{body}");
-    assert_eq!(body["balance"], 20.0);
+    assert_eq!(body["held"], 4.72, "{body}");
+    assert_eq!(body["balance"], 5.0);
 
     // The same over the API: refused, and nothing more is held.
     let (status, body) = call(
@@ -325,16 +325,16 @@ async fn calls_in_progress_cannot_overdraw_a_prepaid_wallet() {
     )
     .await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
-    assert_eq!(h.state.calls.held(tenant), 1416);
+    assert_eq!(h.state.calls.held(tenant), 472);
 
     // Asking again for a call that is already running does not count it twice.
     let again = billing::can_start_call(&h.state, tenant, Kind::Ai, started[0], 60).await;
     assert_eq!(again.unwrap(), Some(60));
-    assert_eq!(h.state.calls.held(tenant), 1416);
+    assert_eq!(h.state.calls.held(tenant), 472);
 
     // A call ending frees its share for the next one.
     h.state.calls.remove(started[0]);
-    assert_eq!(h.state.calls.held(tenant), 708);
+    assert_eq!(h.state.calls.held(tenant), 236);
     let next = billing::can_start_call(&h.state, tenant, Kind::Ai, CallId::new(), 60).await;
     assert_eq!(next.unwrap(), Some(60));
 

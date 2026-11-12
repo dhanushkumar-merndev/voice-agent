@@ -95,7 +95,7 @@ function MenuEditor({
 
   return (
     <Sheet open={!!draft} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-2xl">
+      <SheetContent className="overflow-x-hidden overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
         <form onSubmit={save} className="grid gap-5 px-4 pb-4">
           <SheetHeader className="px-0">
             <SheetTitle>{m.id ? "Edit menu" : "New menu"}</SheetTitle>
@@ -123,9 +123,9 @@ function MenuEditor({
             </div>
           </div>
           <div className="grid gap-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
               <Label htmlFor="m-prompt">What callers hear</Label>
-              <span className="flex items-center gap-1">
+              <span className="flex flex-wrap items-center gap-1">
                 <RecordingControl text={m.prompt} />
                 <ListenButton text={m.prompt} language={m.language} voice={m.voice} />
               </span>
@@ -159,7 +159,7 @@ function MenuEditor({
             </div>
             {m.options.length === 0 && <p className="text-sm text-muted-foreground">No keys yet: callers only hear the message, then the no-key action runs.</p>}
             {m.options.map((o, i) => (
-              <div key={i} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[5rem_1fr_auto]">
+              <div key={i} className="grid min-w-0 gap-2 rounded-lg border p-3 sm:grid-cols-[5rem_minmax(0,1fr)_auto]">
                 <Select value={o.digit} onValueChange={(digit) => setOption(i, { digit })}>
                   <SelectTrigger className="w-full" aria-label="Key">
                     <SelectValue />
@@ -172,7 +172,7 @@ function MenuEditor({
                     ))}
                   </SelectContent>
                 </Select>
-                <div className="grid gap-2">
+                <div className="grid min-w-0 gap-2">
                   <Input placeholder="Label, e.g. Appointments" maxLength={60} value={o.label} onChange={(e) => setOption(i, { label: e.target.value })} aria-label="Label" />
                   <ActionPicker idPrefix={`opt-${i}`} value={o.action} onChange={(a) => a && setOption(i, { action: a })} targets={targets} excludeMenu={m.id} />
                 </div>
@@ -210,7 +210,7 @@ function MenuEditor({
             <ActionPicker idPrefix="noinput" value={m.no_input} onChange={(a) => a && set({ no_input: a as IvrAction })} targets={targets} excludeMenu={m.id} />
           </div>
           <div className="grid gap-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
               <Label htmlFor="m-invalid">For a key that is not listed</Label>
               <RecordingControl text={m.invalid_text.trim() || "Sorry, that is not an option."} />
             </div>

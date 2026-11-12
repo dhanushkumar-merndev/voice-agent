@@ -34,9 +34,9 @@ export function availableLabel(a: Pick<BillingAccount, "available">) {
 
 export function RatesTable({ rates }: { rates: Rates }) {
   const rows: [string, string][] = [
-    ["AI agent", `${rupees(rates.ai_per_min)}/min`],
-    ["Staff calls", `${rupees(rates.staff_per_min)}/min`],
-    ["IVR menu and queue", `${rupees(rates.ivr_per_min)}/min`],
+    ["AI agent", `cost + ${rupees(rates.ai_per_min)}/min`],
+    ["Staff calls", `cost + ${rupees(rates.staff_per_min)}/min`],
+    ["IVR menu and queue", `cost + ${rupees(rates.ivr_per_min)}/min`],
     ["Phone number", `${rupees(rates.number_rental_per_month)}/month`],
   ];
   return (

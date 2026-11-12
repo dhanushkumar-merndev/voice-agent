@@ -23,9 +23,9 @@ import type { BillingAccount, BillingMode, BillingOverview, Rates } from "@/lib/
 type OrgRow = BillingOverview["orgs"][number];
 
 const RATE_FIELDS: { key: keyof Rates; label: string; hint: string; step: string }[] = [
-  { key: "ai_per_min", label: "AI agent", hint: "₹ per minute", step: "0.01" },
-  { key: "staff_per_min", label: "Staff calls", hint: "₹ per minute", step: "0.01" },
-  { key: "ivr_per_min", label: "IVR and queue", hint: "₹ per minute", step: "0.01" },
+  { key: "ai_per_min", label: "AI agent fee", hint: "₹ per minute, on top of the call's real cost", step: "0.01" },
+  { key: "staff_per_min", label: "Staff call fee", hint: "₹ per minute, on top of the call's real cost", step: "0.01" },
+  { key: "ivr_per_min", label: "IVR and queue fee", hint: "₹ per minute, on top of the call's real cost", step: "0.01" },
   { key: "pulse_secs", label: "Billing step", hint: "seconds, at least 1 (60 = per minute, 1 = per second)", step: "1" },
   { key: "number_rental_per_month", label: "Phone number", hint: "₹ per month", step: "1" },
   { key: "gst_percent", label: "GST", hint: "percent", step: "0.01" },
@@ -100,7 +100,7 @@ function DefaultRates({ rates, onSaved }: { rates: Rates; onSaved: () => void })
       <CardHeader>
         <CardTitle>Default rates</CardTitle>
         <CardDescription>
-          What every organisation pays unless you give it its own rates. Before GST; billed {pulseLabel(rates.pulse_secs)}.
+          Each call is charged its real cost (phone and AI) plus these fees, unless an organisation has its own. Before GST; fees billed {pulseLabel(rates.pulse_secs)}.
         </CardDescription>
       </CardHeader>
       <CardContent>

@@ -135,13 +135,14 @@ async fn wallet_charges_and_statements() {
     .await;
     assert_ne!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
 
-    // A 61 s call at ₹6/min per started minute: 2 min = ₹12 + 18% GST = ₹14.16.
+    // A 61 s call that really cost ₹2.00, with the default ₹1/min fee per started
+    // minute: ₹2 cost + ₹2 fee = ₹4 + 18% GST = ₹4.72.
     let answered = finished_call(pool, &acme, Some(61)).await;
     assert_eq!(
         billing::try_charge_call(pool, CallId(answered))
             .await
             .unwrap(),
-        Some(1416)
+        Some(472)
     );
     // Charging again (hangup webhook, then finalize, then the sweep) does nothing.
     assert_eq!(
@@ -170,12 +171,12 @@ async fn wallet_charges_and_statements() {
     ledger_matches_balance(pool, &acme).await;
 
     let (_, body) = call(app, "GET", "/v1/billing", Some(&admin), &[], None).await;
-    assert_eq!(body["balance"], 85.84);
-    assert_eq!(body["this_month"]["total"], 14.16);
-    assert_eq!(body["this_month"]["gst"], 2.16);
+    assert_eq!(body["balance"], 95.28);
+    assert_eq!(body["this_month"]["total"], 4.72);
+    assert_eq!(body["this_month"]["gst"], 0.72);
     assert_eq!(body["this_month"]["by_kind"][0]["kind"], "ai");
     assert_eq!(body["this_month"]["by_kind"][0]["billed_minutes"], 2.0);
-    assert_eq!(body["this_month"]["by_kind"][0]["amount"], 12.0);
+    assert_eq!(body["this_month"]["by_kind"][0]["amount"], 4.0);
 
     // The organisation sees its charge, never what the call really cost.
     let (status, body) = call(
@@ -188,7 +189,7 @@ async fn wallet_charges_and_statements() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["charge"]["total"], 14.16);
+    assert_eq!(body["charge"]["total"], 4.72);
     assert_eq!(body["charge"]["lines"][0]["billed_secs"], 120);
     assert!(
         body.get("cost").is_none() && body.get("usage").is_none(),
@@ -202,7 +203,7 @@ async fn wallet_charges_and_statements() {
     );
     let (_, body) = call(app, "GET", "/v1/stats?days=7", Some(&admin), &[], None).await;
     assert!(body.get("cost").is_none());
-    assert_eq!(body["charges"]["total"], 14.16);
+    assert_eq!(body["charges"]["total"], 4.72);
     // The platform owner sees both.
     let org = [("x-org-id", acme.as_str())];
     let (_, body) = call(
@@ -215,7 +216,7 @@ async fn wallet_charges_and_statements() {
     )
     .await;
     assert_eq!(body["cost"]["total_excl_gst"], 2.0);
-    assert_eq!(body["charge"]["total"], 14.16);
+    assert_eq!(body["charge"]["total"], 4.72);
 
     // Staff do not see the wallet, only whether calls are blocked.
     let (status, _) = call(
@@ -254,7 +255,7 @@ async fn wallet_charges_and_statements() {
         &credits,
         Some(&owner),
         &[],
-        Some(json!({ "kind": "adjustment", "amount_inr": -95.84, "note": "test usage" })),
+        Some(json!({ "kind": "adjustment", "amount_inr": -105.28, "note": "test usage" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -283,7 +284,8 @@ async fn wallet_charges_and_statements() {
     let (status, _) = call(app, "POST", "/v1/calls", Some(&admin), &[], Some(place)).await;
     assert_ne!(status, StatusCode::PAYMENT_REQUIRED);
 
-    // The organisation's own rate: ₹3/min, so a 30 s call is ₹3.54.
+    // The organisation's own fee: ₹3/min, so a 30 s call that cost ₹2 is
+    // ₹2 + ₹3 = ₹5 + GST = ₹5.90.
     let (status, body) = call(
         app,
         "PUT",
@@ -299,7 +301,7 @@ async fn wallet_charges_and_statements() {
     let short = finished_call(pool, &acme, Some(30)).await;
     assert_eq!(
         billing::try_charge_call(pool, CallId(short)).await.unwrap(),
-        Some(354)
+        Some(590)
     );
     let (status, _) = call(
         app,
@@ -334,7 +336,7 @@ async fn wallet_charges_and_statements() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["rates"]["ai_per_min"], 6.0);
+    assert_eq!(body["rates"]["ai_per_min"], 1.0);
 
     // The owner's overview: charged vs real cost.
     let (status, body) = call(
@@ -353,10 +355,10 @@ async fn wallet_charges_and_statements() {
         .iter()
         .find(|o| o["slug"] == "acme")
         .unwrap();
-    assert_eq!(row["charged"], 17.7);
-    assert_eq!(row["charged_excl_gst"], 15.0);
+    assert_eq!(row["charged"], 10.62);
+    assert_eq!(row["charged_excl_gst"], 9.0);
     assert_eq!(row["real_cost_excl_gst"], 6.0);
-    assert_eq!(row["margin_excl_gst"], 9.0);
+    assert_eq!(row["margin_excl_gst"], 3.0);
     let (status, _) = call(
         app,
         "GET",
@@ -374,8 +376,13 @@ async fn wallet_charges_and_statements() {
     let lines: Vec<&str> = csv.lines().collect();
     assert!(lines[0].starts_with("date (IST),type"));
     assert!(lines[1].ends_with(",0.00"), "{csv}");
-    assert!(lines.iter().any(|l| l.contains(",call,AI agent 1m 01s,") && l.contains(",12.00,2.16,-14.16,85.84")), "{csv}");
-    assert!(lines.last().unwrap().ends_with(",-13.54"), "{csv}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(",call,AI agent 1m 01s,") && l.contains(",4.00,0.72,-4.72,95.28")),
+        "{csv}"
+    );
+    assert!(lines.last().unwrap().ends_with(",-15.90"), "{csv}");
     let (_, body) = call(
         app,
         "GET",

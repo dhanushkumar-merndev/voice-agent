@@ -49,15 +49,16 @@ pub fn rupees(paise: i64) -> String {
     format!("{sign}₹{grouped}.{:02}", p % 100)
 }
 
-/// A rate card, ₹ before GST.
+/// A rate card, ₹ before GST. A call is charged its real cost (phone and
+/// AI providers) plus these platform fees per minute, plus GST.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rates {
-    /// A minute with the AI agent talking.
+    /// Fee per minute with the AI agent talking, on top of real cost.
     pub ai_per_min: f64,
-    /// A minute connected to a staff member.
+    /// Fee per minute connected to a staff member, on top of real cost.
     pub staff_per_min: f64,
-    /// A minute in an IVR menu or waiting for staff.
+    /// Fee per minute in an IVR menu or waiting for staff, on top of real cost.
     pub ivr_per_min: f64,
     /// Billing step in seconds: 60 = per started minute, 1 = per second.
     pub pulse_secs: u32,
@@ -70,9 +71,10 @@ pub struct Rates {
 impl Default for Rates {
     fn default() -> Self {
         Self {
-            ai_per_min: 6.0,
-            staff_per_min: 2.5,
-            ivr_per_min: 1.0,
+            // Fees on top of real cost.
+            ai_per_min: 1.0,
+            staff_per_min: 1.0,
+            ivr_per_min: 0.5,
             pulse_secs: 60,
             number_rental_per_month: 500.0,
             gst_percent: 18.0,
@@ -209,14 +211,41 @@ pub struct Line {
     pub label: &'static str,
     /// Seconds it lasted.
     pub secs: i64,
-    /// Seconds charged (rounded up to the pulse).
+    /// Seconds the fee is charged for (rounded up to the pulse).
     pub billed_secs: i64,
-    /// ₹ per minute before GST.
+    /// Platform fee, ₹ per minute before GST.
     pub rate_per_min: f64,
-    /// ₹ before GST.
+    /// Real cost of this stretch (its share of the call's phone and AI
+    /// cost, by length), ₹ before GST.
+    pub cost: f64,
+    /// The same, in paise.
+    pub cost_paise: i64,
+    /// Platform fee for this stretch, ₹ before GST.
+    pub fee: f64,
+    /// The same, in paise.
+    pub fee_paise: i64,
+    /// Cost plus fee, ₹ before GST.
     pub amount: f64,
     /// Paise before GST.
     pub amount_paise: i64,
+}
+
+/// Rough real cost per minute, in paise, for holding money before a call
+/// starts (the real cost is only known after it ends). From live calls:
+/// AI about ₹0.86/min, staff about ₹1.30/min, menu about ₹0.45/min.
+fn estimated_cost_per_min_paise(kind: Kind) -> i64 {
+    match kind {
+        Kind::Ai => 100,
+        Kind::Staff => 140,
+        Kind::Ivr => 50,
+    }
+}
+
+/// What `secs` of `kind` will probably cost the organisation, with GST:
+/// the fee plus an estimate of the real cost. For holds and refusals.
+pub fn estimate(rates: &Rates, kind: Kind, secs: i64) -> i64 {
+    let cost = estimated_cost_per_min_paise(kind) * secs.max(0) / 60;
+    price(rates, &[(kind, secs)], cost).total_paise
 }
 
 /// A priced call.
@@ -230,6 +259,10 @@ pub struct Charge {
     pub gst_paise: i64,
     /// What the organisation pays.
     pub total_paise: i64,
+    /// Real cost included, before GST.
+    pub cost_paise: i64,
+    /// Platform fees included, before GST.
+    pub fee_paise: i64,
     /// GST rate used.
     pub gst_percent: f64,
     /// Pulse used.
@@ -242,6 +275,10 @@ impl Charge {
         json!({
             "lines": self.lines,
             "pulse_secs": self.pulse_secs,
+            "cost": inr(self.cost_paise),
+            "cost_paise": self.cost_paise,
+            "fee": inr(self.fee_paise),
+            "fee_paise": self.fee_paise,
             "subtotal": inr(self.subtotal_paise),
             "subtotal_paise": self.subtotal_paise,
             "gst_percent": self.gst_percent,
@@ -252,27 +289,54 @@ impl Charge {
     }
 }
 
-/// Prices stretches of a call. Zero-length stretches are left out.
-pub fn price(rates: &Rates, stretches: &[(Kind, i64)]) -> Charge {
+/// Prices stretches of a call: each stretch's share of `cost_paise` (the
+/// call's real cost before GST, split by length) plus the fee for its
+/// kind. Zero-length stretches are left out, and with them any cost.
+pub fn price(rates: &Rates, stretches: &[(Kind, i64)], cost_paise: i64) -> Charge {
     let pulse = i64::from(rates.pulse_secs.max(1));
-    let lines: Vec<Line> = stretches
+    let kept: Vec<(Kind, i64)> = stretches
         .iter()
+        .copied()
         .filter(|(_, secs)| *secs > 0)
-        .map(|&(kind, secs)| {
+        .collect();
+    let total_secs: i64 = kept.iter().map(|(_, s)| s).sum();
+    let cost_paise = if kept.is_empty() {
+        0
+    } else {
+        cost_paise.max(0)
+    };
+    let mut cost_left = cost_paise;
+    let lines: Vec<Line> = kept
+        .iter()
+        .enumerate()
+        .map(|(i, &(kind, secs))| {
             let billed_secs = (secs + pulse - 1) / pulse * pulse;
             let rate = rates.per_min(kind);
-            let amount_paise = (billed_secs as f64 * rate * 100.0 / 60.0).round() as i64;
+            let fee_paise = (billed_secs as f64 * rate * 100.0 / 60.0).round() as i64;
+            // The last stretch takes what rounding leaves, so shares add up.
+            let share = if i + 1 == kept.len() {
+                cost_left
+            } else {
+                cost_paise * secs / total_secs.max(1)
+            };
+            cost_left -= share;
+            let amount_paise = fee_paise + share;
             Line {
                 kind,
                 label: kind.label(),
                 secs,
                 billed_secs,
                 rate_per_min: rate,
+                cost: inr(share),
+                cost_paise: share,
+                fee: inr(fee_paise),
+                fee_paise,
                 amount: inr(amount_paise),
                 amount_paise,
             }
         })
         .collect();
+    let fee_paise: i64 = lines.iter().map(|l| l.fee_paise).sum();
     let subtotal_paise: i64 = lines.iter().map(|l| l.amount_paise).sum();
     let gst_paise = (subtotal_paise as f64 * rates.gst_percent / 100.0).round() as i64;
     Charge {
@@ -280,6 +344,8 @@ pub fn price(rates: &Rates, stretches: &[(Kind, i64)]) -> Charge {
         subtotal_paise,
         gst_paise,
         total_paise: subtotal_paise + gst_paise,
+        cost_paise,
+        fee_paise,
         gst_percent: rates.gst_percent,
         pulse_secs: rates.pulse_secs,
     }
@@ -362,10 +428,10 @@ impl Account {
     }
 
     /// The smallest amount a call needs to start: one minute (or one pulse,
-    /// if longer) of `kind`, with GST.
+    /// if longer) of `kind`, fee plus estimated cost, with GST.
     pub fn start_cost_paise(&self, kind: Kind) -> i64 {
         let secs = i64::from(self.rates.pulse_secs.max(60));
-        price(&self.rates, &[(kind, secs)]).total_paise
+        estimate(&self.rates, kind, secs)
     }
 
     /// Whether a new call of `kind` would be refused for money.
@@ -435,7 +501,7 @@ pub async fn can_start_call(
         return Ok(None);
     };
     let pulse = i64::from(acct.rates.pulse_secs.max(1));
-    let per_pulse = price(&acct.rates, &[(kind, pulse)]).total_paise;
+    let per_pulse = estimate(&acct.rates, kind, pulse);
     let start_cost = acct.start_cost_paise(kind).max(1);
     let mut cap = None;
     state.calls.reserve(tenant, call, |held| {
@@ -452,7 +518,7 @@ pub async fn can_start_call(
         let affordable = (left / per_pulse) * pulse;
         cap = Some(u32::try_from(affordable).unwrap_or(u32::MAX));
         let planned = affordable.min(i64::from(want_secs.max(1)));
-        Ok(price(&acct.rates, &[(kind, planned)]).total_paise.min(left))
+        Ok(estimate(&acct.rates, kind, planned).min(left))
     })?;
     Ok(cap)
 }
@@ -518,6 +584,16 @@ fn with_menu(menu: i64, kind: Kind, rest: i64) -> Vec<(Kind, i64)> {
     }
 }
 
+/// SQL (on `calls c`): whether a finished call's real cost is complete
+/// enough to charge. Plivo reports each phone leg's cost a little after
+/// hang-up (`telephony_billed_secs` is set with the customer leg's; a staff
+/// mobile leg has its own). Calls that were not answered, did not go
+/// through Plivo, or are 6 hours old are charged with what is known.
+const COSTS_KNOWN: &str = "(c.answered_at IS NULL OR c.plivo_call_uuid IS NULL \
+     OR c.ended_at < now() - interval '6 hours' \
+     OR (c.telephony_billed_secs IS NOT NULL AND NOT EXISTS (SELECT 1 FROM call_legs l \
+          WHERE l.call_id = c.id AND COALESCE(l.duration_secs, 0) > 0 AND l.telephony_cost_inr IS NULL)))";
+
 /// Charges a finished call once. Safe to call from every place a call can
 /// end; later calls do nothing. Errors are logged, and the housekeeping
 /// sweep retries calls left uncharged.
@@ -539,23 +615,29 @@ type ChargeRow = (
     Option<i64>,
     Option<String>,
     Option<i32>,
+    f64,
+    bool,
 );
 
 /// Charges the call if it has ended and is not charged yet; returns the
 /// amount charged.
 pub async fn try_charge_call(db: &PgPool, call: CallId) -> Result<Option<i64>, AppError> {
     let mut tx = db.begin().await?;
-    let row: Option<ChargeRow> = sqlx::query_as(
-        "SELECT tenant_id, answered_at, ended_at, duration_secs, charge_paise, handled_by, ivr_secs \
-         FROM calls WHERE id = $1 FOR UPDATE",
-    )
+    let row: Option<ChargeRow> = sqlx::query_as(&format!(
+        "SELECT tenant_id, answered_at, ended_at, duration_secs, charge_paise, handled_by, ivr_secs, \
+           COALESCE(cost_inr, 0) + COALESCE(telephony_cost_inr, 0), {COSTS_KNOWN} \
+         FROM calls c WHERE id = $1 FOR UPDATE"
+    ))
     .bind(call.0)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((tenant, answered_at, ended_at, duration, charged, handled_by, ivr_secs)) = row else {
+    let Some((tenant, answered_at, ended_at, duration, charged, handled_by, ivr_secs, cost, known)) =
+        row
+    else {
         return Ok(None);
     };
-    if charged.is_some() || ended_at.is_none() {
+    // Wait for the phone company's cost: the charge includes it.
+    if charged.is_some() || ended_at.is_none() || !known {
         return Ok(None);
     }
     let default = default_rates(&mut *tx).await?;
@@ -575,6 +657,7 @@ pub async fn try_charge_call(db: &PgPool, call: CallId) -> Result<Option<i64>, A
             handled_by.as_deref(),
             ivr_secs,
         ),
+        paise(cost),
     );
     sqlx::query("UPDATE calls SET charge_paise = $2, charge_breakdown = $3 WHERE id = $1")
         .bind(call.0)
@@ -760,10 +843,11 @@ pub async fn charge_rentals(state: &AppState) {
 /// Charges ended calls that were never charged (a lost webhook, a restart
 /// mid-call). Run by housekeeping.
 pub async fn charge_missed(state: &AppState) {
-    let ids: Result<Vec<(Uuid,)>, _> = sqlx::query_as(
-        "SELECT id FROM calls WHERE charge_paise IS NULL AND ended_at IS NOT NULL \
-           AND ended_at < now() - interval '2 minutes' ORDER BY ended_at LIMIT 200",
-    )
+    let ids: Result<Vec<(Uuid,)>, _> = sqlx::query_as(&format!(
+        "SELECT id FROM calls c WHERE charge_paise IS NULL AND ended_at IS NOT NULL \
+               AND ended_at < now() - interval '2 minutes' AND {COSTS_KNOWN} \
+             ORDER BY ended_at LIMIT 200"
+    ))
     .fetch_all(&state.db)
     .await;
     match ids {
@@ -799,26 +883,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn real_cost_is_split_by_length_and_added_to_fees() {
+        let rates = Rates {
+            ai_per_min: 1.0,
+            staff_per_min: 1.0,
+            ivr_per_min: 0.0,
+            pulse_secs: 60,
+            number_rental_per_month: 0.0,
+            gst_percent: 18.0,
+        };
+        // 2m15s AI call that cost ₹2.95: fee 3 min x ₹1 = ₹3.
+        let c = price(&rates, &[(Kind::Ai, 135)], 295);
+        assert_eq!(c.cost_paise, 295);
+        assert_eq!(c.fee_paise, 300);
+        assert_eq!(c.subtotal_paise, 595);
+        assert_eq!(c.gst_paise, 107);
+        assert_eq!(c.total_paise, 702);
+        // Split over menu and staff time, by seconds; shares add up.
+        let m = price(&rates, &[(Kind::Ivr, 20), (Kind::Staff, 80)], 101);
+        assert_eq!(m.lines[0].cost_paise, 20);
+        assert_eq!(m.lines[1].cost_paise, 81);
+        assert_eq!(m.cost_paise, 101);
+        // Not answered: nothing charged, not even cost.
+        assert_eq!(price(&rates, &[(Kind::Ai, 0)], 50).total_paise, 0);
+        // Fees of zero: the organisation pays exactly the cost, plus GST.
+        let at_cost = Rates {
+            ai_per_min: 0.0,
+            ..rates
+        };
+        assert_eq!(price(&at_cost, &[(Kind::Ai, 135)], 295).subtotal_paise, 295);
+    }
+
+    #[test]
     fn prices_by_pulse_with_gst() {
-        let rates = Rates::default(); // ₹6/min, per started minute, 18% GST
-        let c = price(&rates, &[(Kind::Ai, 61)]);
+        let rates = Rates {
+            ai_per_min: 6.0,
+            staff_per_min: 2.5,
+            ivr_per_min: 1.0,
+            pulse_secs: 60,
+            number_rental_per_month: 500.0,
+            gst_percent: 18.0,
+        };
+        let c = price(&rates, &[(Kind::Ai, 61)], 0);
         assert_eq!(c.lines[0].billed_secs, 120);
         assert_eq!(c.subtotal_paise, 1200);
         assert_eq!(c.gst_paise, 216);
         assert_eq!(c.total_paise, 1416);
         // Exactly a minute is one minute; nothing for zero seconds.
-        assert_eq!(price(&rates, &[(Kind::Ai, 60)]).subtotal_paise, 600);
-        let none = price(&rates, &[(Kind::Ai, 0)]);
+        assert_eq!(price(&rates, &[(Kind::Ai, 60)], 0).subtotal_paise, 600);
+        let none = price(&rates, &[(Kind::Ai, 0)], 0);
         assert!(none.lines.is_empty());
         assert_eq!(none.total_paise, 0);
         // Per second.
         let per_sec = Rates {
             pulse_secs: 1,
-            ..Rates::default()
+            ..rates.clone()
         };
-        assert_eq!(price(&per_sec, &[(Kind::Ai, 61)]).subtotal_paise, 610);
+        assert_eq!(price(&per_sec, &[(Kind::Ai, 61)], 0).subtotal_paise, 610);
         // Several stretches add up.
-        let mixed = price(&rates, &[(Kind::Ivr, 20), (Kind::Staff, 90)]);
+        let mixed = price(&rates, &[(Kind::Ivr, 20), (Kind::Staff, 90)], 0);
         assert_eq!(mixed.subtotal_paise, 100 + 500);
     }
 
@@ -850,10 +973,10 @@ mod tests {
             overrides: None,
             rates: Rates::default(),
         };
-        // One minute of AI is ₹7.08 with GST.
-        assert!(acct("prepaid", 700, None).blocked(Kind::Ai));
-        assert!(!acct("prepaid", 708, None).blocked(Kind::Ai));
-        assert!(acct("prepaid", 708, None).low());
+        // One minute of AI is ₹1 fee + about ₹1 cost = ₹2.36 with GST.
+        assert!(acct("prepaid", 235, None).blocked(Kind::Ai));
+        assert!(!acct("prepaid", 236, None).blocked(Kind::Ai));
+        assert!(acct("prepaid", 236, None).low());
         assert!(!acct("postpaid", -1_000_000, None).blocked(Kind::Ai));
         assert!(acct("postpaid", -50_000, Some(50_000)).blocked(Kind::Ai));
         assert_eq!(

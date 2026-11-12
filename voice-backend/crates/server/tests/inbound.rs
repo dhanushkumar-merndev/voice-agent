@@ -167,6 +167,21 @@ fn pcm_wav(samples: &[i16]) -> Vec<u8> {
     out
 }
 
+/// Plays Plivo reporting the phone cost after hang-up (the charge includes
+/// it, so it waits for this), then lets billing charge the call.
+async fn plivo_reports_cost(pool: &sqlx::PgPool, uuid: &str) {
+    let c = wait_for_call(pool, uuid, "ended_at IS NOT NULL").await;
+    sqlx::query(
+        "UPDATE calls SET telephony_cost_inr = 0.43, telephony_billed_secs = 60 WHERE plivo_call_uuid = $1",
+    )
+    .bind(uuid)
+    .execute(pool)
+    .await
+    .unwrap();
+    let id: uuid::Uuid = c["id"].as_str().unwrap().parse().unwrap();
+    server::services::billing::charge_call(pool, common::ids::CallId(id)).await;
+}
+
 /// Polls the call row until `cond` holds.
 async fn wait_for_call(pool: &sqlx::PgPool, uuid: &str, cond: &str) -> Value {
     for _ in 0..100 {
@@ -391,6 +406,7 @@ async fn inbound_calls_route_through_the_ivr() {
         heard.windows(4000).any(|w| w.iter().all(|&b| b == marker)),
         "the recorded hours message was played"
     );
+    plivo_reports_cost(&h.pool, "u-1").await;
     let c = wait_for_call(&h.pool, "u-1", "charge_paise IS NOT NULL").await;
     assert_eq!(c["direction"], "inbound");
     assert_eq!(c["business_number"], NUMBER);
@@ -420,6 +436,7 @@ async fn inbound_calls_route_through_the_ivr() {
     first_audio(&mut ws).await; // the agent's greeting
     tokio::time::sleep(Duration::from_millis(500)).await;
     ws.close(None).await.unwrap();
+    plivo_reports_cost(&h.pool, "u-2").await;
     let c = wait_for_call(&h.pool, "u-2", "charge_paise IS NOT NULL").await;
     assert_eq!(c["status"], "completed");
     assert_eq!(c["ivr_path"][0]["label"], "Assistant");
@@ -444,6 +461,7 @@ async fn inbound_calls_route_through_the_ivr() {
         until_closed(&mut ws, Duration::from_secs(40)).await,
         "no-input call did not end"
     );
+    plivo_reports_cost(&h.pool, "u-3").await;
     let c = wait_for_call(&h.pool, "u-3", "charge_paise IS NOT NULL").await;
     assert_eq!(c["end_reason"], "ivr_hangup");
     assert_eq!(c["ivr_path"][0]["label"], "No key pressed");

@@ -183,7 +183,13 @@ export interface ChargeLine {
   label: string;
   secs: number;
   billed_secs: number;
+  /** Platform fee, ₹ per minute. */
   rate_per_min: number;
+  /** Real cost share (phone + AI), ₹ before GST. Missing on calls charged before cost-plus billing. */
+  cost?: number;
+  /** Platform fee, ₹ before GST. */
+  fee?: number;
+  /** Cost + fee, ₹ before GST. */
   amount: number;
 }
 

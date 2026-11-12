@@ -367,6 +367,8 @@ function fieldValue(f: LeadField, v: unknown) {
 
 function Lead({ c }: { c: CallDetail }) {
   const x = c.extracted_fields;
+  // When the page was opened: enough to tell a long-failed extraction.
+  const [openedAt] = useState(() => Date.now());
   if (!x) {
     return (
       <Card>
@@ -379,7 +381,7 @@ function Lead({ c }: { c: CallDetail }) {
               ? "Extracted when the call ends."
               : !c.answered_at
                 ? "Nothing to extract."
-                : c.ended_at && Date.now() - new Date(c.ended_at).getTime() > 3_600_000
+                : c.ended_at && openedAt - new Date(c.ended_at).getTime() > 3_600_000
                   ? "Lead details could not be extracted."
                   : "Extracting lead details…"}
           </p>
@@ -461,7 +463,8 @@ function Charge({ c }: { c: CallDetail }) {
       <CardHeader>
         <CardTitle>Charge</CardTitle>
         <CardDescription>
-          {k.pulse_secs === 60 ? "Billed per started minute" : k.pulse_secs === 1 ? "Billed per second" : `Billed in ${k.pulse_secs}-second steps`}
+          Phone and AI cost, plus a fee{" "}
+          {k.pulse_secs === 60 ? "per started minute" : k.pulse_secs === 1 ? "per second" : `in ${k.pulse_secs}-second steps`}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -479,7 +482,9 @@ function Charge({ c }: { c: CallDetail }) {
                 <TableCell className="py-1.5">
                   {l.label}
                   <div className="text-xs text-muted-foreground">
-                    {billedLabel(l.billed_secs, k.pulse_secs)} × {rupees(l.rate_per_min)}/min · talked {duration(l.secs)}
+                    {l.cost !== undefined
+                      ? `Calls and AI ${rupees(l.cost)} + fee ${billedLabel(l.billed_secs, k.pulse_secs)} × ${rupees(l.rate_per_min)}/min · talked ${duration(l.secs)}`
+                      : `${billedLabel(l.billed_secs, k.pulse_secs)} × ${rupees(l.rate_per_min)}/min · talked ${duration(l.secs)}`}
                   </div>
                 </TableCell>
                 <TableCell className="py-1.5 text-right tabular-nums">{rupees(l.amount)}</TableCell>

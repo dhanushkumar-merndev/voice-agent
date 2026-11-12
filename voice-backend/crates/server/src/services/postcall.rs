@@ -531,6 +531,8 @@ pub async fn fetch_telephony_cost(state: AppState, call: CallId, call_uuid: Stri
         Ok(_) => {
             record_cost("telephony", "plivo", amount);
             tracing::info!(%call, inr = amount, plivo_amount = raw, billed_secs = ?billed, "telephony cost stored");
+            // The charge includes the phone cost, so it waited for this.
+            super::billing::charge_call(&state.db, call).await;
         }
         Err(e) => tracing::warn!(%call, error = %e, "could not store telephony cost"),
     }
@@ -561,6 +563,7 @@ pub async fn fetch_leg_cost(state: AppState, leg: CallId, call: CallId, call_uui
         Ok(()) => {
             record_cost("telephony", "plivo", amount);
             tracing::info!(%call, %leg, inr = amount, "staff leg cost stored");
+            super::billing::charge_call(&state.db, call).await;
         }
         Err(e) => tracing::warn!(%call, error = %e, "could not store staff leg cost"),
     }
