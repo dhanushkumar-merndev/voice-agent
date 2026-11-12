@@ -218,6 +218,16 @@ async fn talk(ws: &mut Ws, tag: u8, n: usize) {
     }
 }
 
+/// `n` silent frames, as a real line sends while nobody speaks.
+async fn hush(ws: &mut Ws, n: usize) {
+    let media = json!({"event": "media", "media": {"payload": STANDARD.encode([0xFF_u8; 160])}})
+        .to_string();
+    for _ in 0..n {
+        ws.send(Message::Text(media.clone().into())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Waits for the fake Plivo to be asked to call `to`.
 async fn placed_call(plivo: &Shared, to: &str) -> Value {
     for _ in 0..150 {
@@ -430,7 +440,30 @@ async fn staff_take_calls_from_the_queue_and_by_click_to_call() {
     );
     // A sentence each (0.6 s), then a pause.
     talk(&mut customer, 1, 30).await;
-    tokio::time::sleep(Duration::from_millis(1000)).await;
+    hush(&mut customer, 55).await;
+    // Live transcript: the customer's sentence is stored while the call is
+    // still going.
+    let (live_id,): (uuid::Uuid,) =
+        sqlx::query_as("SELECT id FROM calls WHERE plivo_call_uuid = 'cust-1'")
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    let first = wait_row(
+        &h.pool,
+        "SELECT to_jsonb(t) FROM call_turns t WHERE call_id = $1 AND role = 'user'",
+        live_id,
+    )
+    .await;
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM calls WHERE id = $1")
+        .bind(live_id)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "in_progress", "the line came in during the call");
+    assert!(
+        first["text"].as_str().unwrap().contains("speech"),
+        "{first}"
+    );
     talk(&mut staff, 2, 30).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -505,6 +538,19 @@ async fn staff_take_calls_from_the_queue_and_by_click_to_call() {
         roles.as_array().unwrap().contains(&json!("user")),
         "{roles}"
     );
+    // In the order they were said.
+    let order: Vec<(String,)> =
+        sqlx::query_as("SELECT role FROM call_turns WHERE call_id = $1 ORDER BY seq")
+            .bind(call_id.0)
+            .fetch_all(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(order, [("user".into(),), ("staff".into(),)]);
+    // The relay's own report on the audio.
+    let relay = &c["relay_stats"];
+    assert!(relay["secs"].as_f64().unwrap() > 1.0, "{relay}");
+    assert_eq!(relay["to_staff"]["dropped"], 0, "{relay}");
+    assert_eq!(relay["to_customer"]["dropped"], 0, "{relay}");
     let (legs,): (i64,) = sqlx::query_as(
         "SELECT count(*) FROM call_legs WHERE call_id = $1 AND plivo_call_uuid = 'leg-b'",
     )

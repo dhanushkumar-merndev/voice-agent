@@ -143,7 +143,7 @@ pub async fn run(state: &AppState, slot: &Arc<CallSlot>, plan: InboundPlan, mut 
                         let state = state.clone();
                         let id = slot.id;
                         tokio::spawn(async move {
-                            bridge::transcribe_staff_call(&state, id, connected, tracks).await
+                            bridge::transcribe_staff_call(&state, id, connected, *tracks).await
                         });
                     }
                     queue::Outcome::Gone => finish(state, slot, "caller_hangup").await,

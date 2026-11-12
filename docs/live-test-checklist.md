@@ -76,6 +76,12 @@ Needs a second person (or a second phone) as the staff member, added under
       summary, and one charge.
 - [ ] **Click-to-call**: staff presses **Call a customer** → their mobile
       rings first, then the customer's; the customer sees the business number.
+- [ ] While the customer's phone rings, staff hear the **hold music** (or the
+      ringing tone, if **Team → Waiting sound** says so).
+- [ ] Open the call page during the call: **transcript lines appear while you
+      talk**, a second or two after each pause.
+- [ ] After the call, the call page says **"Audio relay healthy"** (under 2%
+      lost, no pause over 300 ms). If it says "had trouble", send me the call ID.
 
 ## 5. Money and limits
 

@@ -209,9 +209,11 @@ pub async fn create(
     if !simulated {
         if let Err(e) = dial(state, &slot, &req.to, from.as_deref(), ring_timeout).await {
             state.calls.remove(call_id);
+            // Plivo's own words when it refused; else ours.
+            super::util::note_call_error(&state.db, call_id, &e.public_message()).await;
             sqlx::query("UPDATE calls SET status = 'failed', end_reason = $2, ended_at = now() WHERE id = $1")
                 .bind(call_id.0)
-                .bind(format!("dial_failed: {}", e.public_message()))
+                .bind("dial_failed")
                 .execute(&state.db)
                 .await?;
             return Err(e);
@@ -764,11 +766,18 @@ pub(crate) async fn dial(
             time_limit: slot.max_duration_secs + 30,
             ring_timeout,
         })
-        .await
-        .map_err(|e| {
+        .await;
+    let resp = match resp {
+        Ok(r) => r,
+        Err(e) => {
             tracing::error!(call = %id, error = %e, "plivo make_call failed");
-            AppError::new(ErrorCode::ProviderError, "could not place the call")
-        })?;
+            super::util::note_call_error(&state.db, id, &e.to_string()).await;
+            return Err(AppError::new(
+                ErrorCode::ProviderError,
+                "could not place the call",
+            ));
+        }
+    };
     tracing::info!(call = %id, to = %mask_phone(to), request_uuid = %resp.request_uuid, "call placed");
     slot.set_request_uuid(&resp.request_uuid);
     sqlx::query("UPDATE calls SET started_at = now() WHERE id = $1")

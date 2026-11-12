@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { CalendarCheckIcon, DownloadIcon, HeadsetIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
+import { CalendarCheckIcon, CircleAlertIcon, DownloadIcon, HeadsetIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { TurnLatencyChart } from "@/components/charts";
@@ -19,15 +19,29 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
-import { compact, dateTime, duration, humanize, inr, languageName, ms, rupees, time } from "@/lib/format";
+import { compact, dateTime, duration, endReasonText, humanize, inr, languageName, ms, rupees, time } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { CallDetail, LeadField } from "@/lib/types";
+import type { CallDetail, LeadField, RelayStats } from "@/lib/types";
+
+/** Audio through the relay in a few words: lost frames and the longest pause, each way. */
+function RelayLine({ r }: { r: RelayStats }) {
+  const worst = Math.max(r.to_staff.worst_gap_ms, r.to_customer.worst_gap_ms);
+  const lost = Math.max(r.to_staff.lost_percent, r.to_customer.lost_percent);
+  const good = lost < 2 && worst < 300;
+  return (
+    <p className="mb-4 text-xs text-muted-foreground">
+      <span className={cn("font-medium", good ? "text-foreground" : "text-amber-600 dark:text-amber-400")}>{good ? "Audio relay healthy" : "Audio relay had trouble"}</span>
+      {" · "}lost {r.to_customer.lost_percent.toFixed(1)}% to the customer, {r.to_staff.lost_percent.toFixed(1)}% to staff · longest pause {worst} ms
+    </p>
+  );
+}
 
 function mask(n: string) {
   return n.length > 4 ? `${n.slice(0, -4).replace(/\d/g, "•")}${n.slice(-4)}` : n;
@@ -138,6 +152,16 @@ export function CallView({ id }: { id: string }) {
         )}
         <Fact label="Language" value={languageName(c.detected_language ?? c.language)} sub={c.voice ?? undefined} />
       </div>
+
+      {c.relay_stats && <RelayLine r={c.relay_stats} />}
+
+      {!live && (["failed", "no_answer", "busy"].includes(c.status) || c.error_detail) && (
+        <Alert variant={c.status === "failed" ? "destructive" : "default"} className="mb-4">
+          <CircleAlertIcon />
+          <AlertTitle>{endReasonText(c.end_reason) ?? (c.status === "failed" ? "The call failed." : humanize(c.end_reason))}</AlertTitle>
+          {c.error_detail && <AlertDescription>Phone provider said: {c.error_detail}</AlertDescription>}
+        </Alert>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[1fr_24rem]">
         <Card className="min-w-0">

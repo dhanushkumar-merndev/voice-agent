@@ -93,6 +93,10 @@ export interface CallDetail {
   ended_at: string | null;
   duration_secs: number | null;
   end_reason: string | null;
+  /** The phone provider's own words when the call could not be placed (platform admin only). */
+  error_detail?: string | null;
+  /** How audio flowed through the relay on a staff call. */
+  relay_stats?: RelayStats | null;
   direction: CallDirection;
   /** The organisation's number: caller ID out, number dialled in. */
   business_number: string | null;
@@ -720,4 +724,17 @@ export interface MetricsResponse {
       held_rupees: number;
     }[];
   } | null;
+}
+
+export interface RelayFlow {
+  lost_percent: number;
+  dropped: number;
+  gaps: number;
+  worst_gap_ms: number;
+}
+
+export interface RelayStats {
+  secs: number;
+  to_staff: RelayFlow;
+  to_customer: RelayFlow;
 }

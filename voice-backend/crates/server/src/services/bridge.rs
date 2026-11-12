@@ -180,6 +180,7 @@ pub async fn dial_staff(
             .execute(&state.db)
             .await;
             tracing::error!(%call, error = %e, "could not ring the staff mobile");
+            super::util::note_call_error(&state.db, call, &e.to_string()).await;
             Err(AppError::new(
                 ErrorCode::ProviderError,
                 "could not ring the staff member's phone",
@@ -290,15 +291,105 @@ pub enum Ended {
     TimeUp,
 }
 
+/// How audio flowed one way through the relay.
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct Flow {
+    /// Frames received from this side.
+    pub frames: u64,
+    /// Frames that could not be passed on because the other side's socket
+    /// was behind.
+    pub dropped: u64,
+    /// Pauses of more than 100 ms between frames (frames are 20 ms apart).
+    pub gaps: u64,
+    /// The longest pause between two frames, in ms.
+    pub worst_gap_ms: u64,
+    #[serde(skip)]
+    last: Option<Instant>,
+}
+
+impl Flow {
+    fn arrived(&mut self, now: Instant) {
+        self.frames += 1;
+        if let Some(prev) = self.last {
+            let gap = now.duration_since(prev).as_millis() as u64;
+            self.worst_gap_ms = self.worst_gap_ms.max(gap);
+            if gap > 100 {
+                self.gaps += 1;
+            }
+        }
+        self.last = Some(now);
+    }
+
+    /// Share of the frames expected over `secs` that never arrived or were
+    /// dropped, in percent.
+    pub fn lost_percent(&self, secs: f64) -> f64 {
+        let expected = secs * 50.0;
+        if expected < 1.0 {
+            return 0.0;
+        }
+        let passed = self.frames.saturating_sub(self.dropped) as f64;
+        ((expected - passed) / expected * 100.0).clamp(0.0, 100.0)
+    }
+}
+
+/// How the relay did on one call, both ways.
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct RelayStats {
+    /// Seconds the two sides were connected.
+    pub secs: f64,
+    /// Customer → staff.
+    pub to_staff: Flow,
+    /// Staff → customer.
+    pub to_customer: Flow,
+}
+
+impl RelayStats {
+    /// Logs one line, counts it in the metrics and keeps it on the call.
+    pub async fn record(&self, state: &AppState, call: CallId) {
+        let (a, b) = (&self.to_staff, &self.to_customer);
+        tracing::info!(
+            %call,
+            secs = format!("{:.0}", self.secs),
+            to_staff_lost = format!("{:.1}%", a.lost_percent(self.secs)),
+            to_staff_dropped = a.dropped,
+            to_staff_gaps = a.gaps,
+            to_staff_worst_gap_ms = a.worst_gap_ms,
+            to_customer_lost = format!("{:.1}%", b.lost_percent(self.secs)),
+            to_customer_dropped = b.dropped,
+            to_customer_gaps = b.gaps,
+            to_customer_worst_gap_ms = b.worst_gap_ms,
+            "relay quality"
+        );
+        for (dir, f) in [("to_staff", a), ("to_customer", b)] {
+            metrics::counter!("voice_relay_frames_total", "dir" => dir, "outcome" => "sent")
+                .increment(f.frames.saturating_sub(f.dropped));
+            metrics::counter!("voice_relay_frames_total", "dir" => dir, "outcome" => "dropped")
+                .increment(f.dropped);
+            metrics::counter!("voice_relay_gaps_total", "dir" => dir).increment(f.gaps);
+        }
+        let json = serde_json::json!({
+            "secs": self.secs,
+            "to_staff": { "lost_percent": a.lost_percent(self.secs), "dropped": a.dropped, "gaps": a.gaps, "worst_gap_ms": a.worst_gap_ms },
+            "to_customer": { "lost_percent": b.lost_percent(self.secs), "dropped": b.dropped, "gaps": b.gaps, "worst_gap_ms": b.worst_gap_ms },
+        });
+        let _ = sqlx::query("UPDATE calls SET relay_stats = $2 WHERE id = $1")
+            .bind(call.0)
+            .bind(json)
+            .execute(&state.db)
+            .await;
+    }
+}
+
 /// Relays audio both ways until one side hangs up or `limit` passes.
 /// Frames are dropped, never queued, if a side's socket falls behind.
 pub async fn relay(
     customer: &mut Media,
     staff: &mut Media,
-    tracks: &mut (Track, Track),
+    tracks: &mut Tracks,
     limit: Duration,
-) -> Ended {
+) -> (Ended, RelayStats) {
     let began = Instant::now();
+    let mut stats = RelayStats::default();
     let time_up = tokio::time::sleep(limit);
     tokio::pin!(time_up);
     let ended = loop {
@@ -307,24 +398,34 @@ pub async fn relay(
             m = customer.rx.recv() => match m {
                 None => break Ended::Customer,
                 Some(MediaIn::Audio(frame)) => {
-                    tracks.0.push(began, &frame);
-                    let _ = staff.tx.try_send(MediaOut::Play(frame));
+                    stats.to_staff.arrived(Instant::now());
+                    tracks.customer.push(began, &frame);
+                    tracks.ship();
+                    if staff.tx.try_send(MediaOut::Play(frame)).is_err() {
+                        stats.to_staff.dropped += 1;
+                    }
                 }
                 Some(_) => {}
             },
             m = staff.rx.recv() => match m {
                 None => break Ended::Staff,
                 Some(MediaIn::Audio(frame)) => {
-                    tracks.1.push(began, &frame);
-                    let _ = customer.tx.try_send(MediaOut::Play(frame));
+                    stats.to_customer.arrived(Instant::now());
+                    tracks.staff.push(began, &frame);
+                    tracks.ship();
+                    if customer.tx.try_send(MediaOut::Play(frame)).is_err() {
+                        stats.to_customer.dropped += 1;
+                    }
                 }
                 Some(_) => {}
             },
         }
     };
-    tracks.0.flush();
-    tracks.1.flush();
-    ended
+    tracks.customer.flush();
+    tracks.staff.flush();
+    tracks.ship();
+    stats.secs = began.elapsed().as_secs_f64();
+    (ended, stats)
 }
 
 /// Says `text` to one side and waits until it has played.
@@ -342,112 +443,189 @@ pub async fn tell(
     }
 }
 
-/// Staff calls: transcribes both sides, stores the turns in time order and
-/// writes the summary. Without Sarvam (fake mode) each turn says how long
-/// the speech was.
+/// Both sides' speech on a staff call. Each side's speech is cut at pauses
+/// and every piece is transcribed while the call goes on, so the call page
+/// shows the conversation live; the same pieces were transcribed after the
+/// call before, so this costs nothing extra.
+#[derive(Default)]
+pub struct Tracks {
+    /// What the customer said.
+    pub customer: Track,
+    /// What the staff member said.
+    pub staff: Track,
+    live: Option<LiveTranscript>,
+}
+
+impl Tracks {
+    /// Tracks that transcribe as they go.
+    pub fn live(state: &AppState, call: CallId, connected: chrono::DateTime<chrono::Utc>) -> Self {
+        Self {
+            live: Some(LiveTranscript::start(state, call, connected)),
+            ..Self::default()
+        }
+    }
+
+    /// Hands any finished pieces of speech to the transcriber.
+    fn ship(&mut self) {
+        let Some(live) = &self.live else { return };
+        for (role, track) in [("user", &mut self.customer), ("staff", &mut self.staff)] {
+            for (start_ms, audio) in track.segments.drain(..) {
+                let _ = live.tx.send(Clip {
+                    start_ms,
+                    role,
+                    audio,
+                });
+            }
+        }
+    }
+}
+
+/// A piece of one side's speech.
+struct Clip {
+    start_ms: u64,
+    role: &'static str,
+    audio: Vec<u8>,
+}
+
+/// Transcribes pieces of speech as they arrive, four at a time, and stores
+/// each as a call turn right away.
+struct LiveTranscript {
+    tx: mpsc::UnboundedSender<Clip>,
+    /// `(turns stored, seconds of speech billed)` once every piece is done.
+    worker: tokio::task::JoinHandle<(u32, f64)>,
+}
+
+impl LiveTranscript {
+    fn start(state: &AppState, call: CallId, connected: chrono::DateTime<chrono::Utc>) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Clip>();
+        let real = state.config.provider_mode != common::config::ProviderMode::Fake;
+        let config = state
+            .config
+            .sarvam
+            .api_key
+            .as_ref()
+            .filter(|_| real)
+            .map(|key| providers::sarvam::SarvamBatchSttConfig {
+                url: state.config.sarvam.stt_rest_url.clone(),
+                model: state.config.sarvam.stt_rest_model.clone(),
+                api_key: key.expose().to_owned(),
+            });
+        let state = state.clone();
+        let worker = tokio::spawn(async move {
+            let limit = Arc::new(tokio::sync::Semaphore::new(4));
+            let mut jobs = tokio::task::JoinSet::new();
+            while let Some(clip) = rx.recv().await {
+                let Ok(permit) = limit.clone().acquire_owned().await else {
+                    break;
+                };
+                let (state, config) = (state.clone(), config.clone());
+                jobs.spawn(async move {
+                    let out = transcribe_clip(&state, config.as_ref(), call, connected, clip).await;
+                    drop(permit);
+                    out
+                });
+            }
+            let (mut turns, mut billed) = (0, 0.0);
+            while let Some(done) = jobs.join_next().await {
+                if let Ok((stored, secs)) = done {
+                    billed += secs;
+                    turns += u32::from(stored);
+                }
+            }
+            (turns, billed)
+        });
+        Self { tx, worker }
+    }
+}
+
+/// Order of a turn on the call page: when it was said (ms after connect),
+/// so pieces that finish transcribing out of order still read in order.
+fn turn_seq(start_ms: u64, role: &str) -> i32 {
+    let at = i32::try_from(start_ms.min(1_000_000_000)).unwrap_or(1_000_000_000);
+    at * 2 + i32::from(role == "staff")
+}
+
+/// Transcribes one piece and stores it. `(stored, seconds billed)`.
+async fn transcribe_clip(
+    state: &AppState,
+    config: Option<&providers::sarvam::SarvamBatchSttConfig>,
+    call: CallId,
+    connected: chrono::DateTime<chrono::Utc>,
+    clip: Clip,
+) -> (bool, f64) {
+    let secs = clip.audio.len() as f64 / f64::from(audio::SAMPLE_RATE);
+    let (text, lang, billed) = match config {
+        Some(c) => match providers::sarvam::transcribe_wav(
+            &state.http,
+            c,
+            audio::wav::mulaw_wav(&clip.audio),
+        )
+        .await
+        {
+            Ok(r) => (r.transcript.trim().to_owned(), r.language_code, secs),
+            Err(e) => {
+                tracing::warn!(%call, error = %e, "staff call transcription failed");
+                return (false, 0.0);
+            }
+        },
+        // Fake mode: say how long the speech was.
+        None => (format!("(speech, {secs:.1} s)"), None, 0.0),
+    };
+    if text.is_empty() {
+        return (false, billed);
+    }
+    let started = connected + chrono::Duration::milliseconds(clip.start_ms as i64);
+    let ended = started + chrono::Duration::milliseconds((clip.audio.len() / 8) as i64);
+    let r = sqlx::query(
+        "INSERT INTO call_turns (id, tenant_id, call_id, seq, role, text, language, interrupted, started_at, ended_at) \
+         SELECT $1, tenant_id, id, $2, $3, $4, $5, false, $6, $7 FROM calls WHERE id = $8 \
+         ON CONFLICT (call_id, seq) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(turn_seq(clip.start_ms, clip.role))
+    .bind(clip.role)
+    .bind(&text)
+    .bind(lang)
+    .bind(started)
+    .bind(ended)
+    .bind(call.0)
+    .execute(&state.db)
+    .await;
+    match r {
+        Ok(_) => (true, billed),
+        Err(e) => {
+            tracing::warn!(%call, error = %e, "could not store a staff call turn");
+            (false, billed)
+        }
+    }
+}
+
+/// Staff calls, after hang-up: waits for the last pieces of speech to be
+/// transcribed, records the speech-to-text cost and writes the summary.
 pub async fn transcribe_staff_call(
     state: &AppState,
     call: CallId,
     connected: chrono::DateTime<chrono::Utc>,
-    tracks: (Track, Track),
+    mut tracks: Tracks,
 ) {
-    use futures_util::StreamExt;
-
-    let mut segs: Vec<(u64, &'static str, Vec<u8>)> = tracks
-        .0
-        .segments
-        .into_iter()
-        .map(|(t, a)| (t, "user", a))
-        .chain(tracks.1.segments.into_iter().map(|(t, a)| (t, "staff", a)))
-        .collect();
-    segs.sort_by_key(|s| s.0);
-    if segs.is_empty() {
+    tracks.customer.flush();
+    tracks.staff.flush();
+    if tracks.live.is_none() {
+        tracks.live = Some(LiveTranscript::start(state, call, connected));
+    }
+    tracks.ship();
+    let Some(live) = tracks.live.take() else {
         return;
-    }
-    let real = state.config.provider_mode != common::config::ProviderMode::Fake;
-    let config = state
-        .config
-        .sarvam
-        .api_key
-        .as_ref()
-        .filter(|_| real)
-        .map(|key| providers::sarvam::SarvamBatchSttConfig {
-            url: state.config.sarvam.stt_rest_url.clone(),
-            model: state.config.sarvam.stt_rest_model.clone(),
-            api_key: key.expose().to_owned(),
-        });
-    let clips: Vec<(usize, Vec<u8>)> = segs
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (i, s.2.clone()))
-        .collect();
-    let results: Vec<(usize, String, Option<String>, f64)> = futures_util::stream::iter(clips)
-        .map(|(i, audio)| {
-            let config = config.clone();
-            let http = state.http.clone();
-            async move {
-                let secs = audio.len() as f64 / f64::from(audio::SAMPLE_RATE);
-                match config {
-                    Some(c) => match providers::sarvam::transcribe_wav(
-                        &http,
-                        &c,
-                        audio::wav::mulaw_wav(&audio),
-                    )
-                    .await
-                    {
-                        Ok(r) => (i, r.transcript.trim().to_owned(), r.language_code, secs),
-                        Err(e) => {
-                            tracing::warn!(%call, error = %e, "staff call transcription failed");
-                            (i, String::new(), None, 0.0)
-                        }
-                    },
-                    None => (i, format!("(speech, {secs:.1} s)"), None, 0.0),
-                }
-            }
-        })
-        .buffer_unordered(4)
-        .collect()
-        .await;
-    let mut billed = 0.0;
-    let mut texts: Vec<Option<(String, Option<String>)>> = vec![None; segs.len()];
-    for (i, text, lang, secs) in results {
-        billed += secs;
-        if !text.is_empty() {
-            texts[i] = Some((text, lang));
-        }
-    }
-    let mut seq = 0;
-    for ((start_ms, role, audio), text) in segs.iter().zip(texts) {
-        let Some((text, lang)) = text else { continue };
-        let started = connected + chrono::Duration::milliseconds(*start_ms as i64);
-        let ended = started + chrono::Duration::milliseconds((audio.len() / 8) as i64);
-        let r = sqlx::query(
-            "INSERT INTO call_turns (id, tenant_id, call_id, seq, role, text, language, interrupted, started_at, ended_at) \
-             SELECT $1, tenant_id, id, $2, $3, $4, $5, false, $6, $7 FROM calls WHERE id = $8 \
-             ON CONFLICT (call_id, seq) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(seq)
-        .bind(role)
-        .bind(&text)
-        .bind(lang)
-        .bind(started)
-        .bind(ended)
-        .bind(call.0)
-        .execute(&state.db)
-        .await;
-        if let Err(e) = r {
-            tracing::warn!(%call, error = %e, "could not store a staff call turn");
-        }
-        seq += 1;
-    }
+    };
+    drop(live.tx);
+    let (turns, billed) = live.worker.await.unwrap_or((0, 0.0));
     let cost = state.assets.pricing.stt_cost(billed);
     if cost > 0.0 {
         postcall::record_cost("stt", "stt_staff", cost);
         let _ = postcall::add_cost(state, call, "stt_staff", cost).await;
     }
-    tracing::info!(%call, turns = seq, billed_seconds = billed, "staff call transcribed");
-    if seq > 0 {
+    tracing::info!(%call, turns, billed_seconds = billed, "staff call transcribed");
+    if turns > 0 {
         if let Err(e) = postcall::extract(state, call).await {
             tracing::warn!(%call, error = %e, "staff call summary failed");
         }
@@ -581,9 +759,10 @@ pub async fn click_session(state: AppState, c: ClickCall) {
         Some(serde_json::json!({ "call_id": call, "state": "connected", "to": c.to })),
     );
     slot.set_stage(super::registry::Stage::now("talking"));
-    let mut tracks = (Track::default(), Track::default());
+    let mut tracks = Tracks::live(&state, call, connected);
     let limit = Duration::from_secs(u64::from(slot.max_duration_secs));
-    let ended = relay(&mut customer, &mut staff, &mut tracks, limit).await;
+    let (ended, stats) = relay(&mut customer, &mut staff, &mut tracks, limit).await;
+    stats.record(&state, call).await;
     match ended {
         Ended::Customer => hangup_any(&state, leg_id, true).await,
         Ended::Staff => {
@@ -612,6 +791,47 @@ mod tests {
         assert_eq!(r.len(), 24_000);
         assert!(ivr::loud(&r[..160]));
         assert!(!ivr::loud(&r[16_000..16_160]));
+    }
+
+    #[test]
+    fn turns_read_in_the_order_they_were_said() {
+        let mut seqs = [
+            turn_seq(4_200, "user"),
+            turn_seq(900, "staff"),
+            turn_seq(900, "user"),
+            turn_seq(30_000, "staff"),
+        ];
+        seqs.sort_unstable();
+        assert_eq!(
+            seqs,
+            [
+                turn_seq(900, "user"),
+                turn_seq(900, "staff"),
+                turn_seq(4_200, "user"),
+                turn_seq(30_000, "staff")
+            ]
+        );
+        assert_ne!(turn_seq(900, "user"), turn_seq(900, "staff"));
+        // A very long call never overflows.
+        assert!(turn_seq(u64::MAX, "staff") > 0);
+    }
+
+    #[test]
+    fn relay_flow_counts_gaps_and_losses() {
+        let mut f = Flow::default();
+        let t0 = Instant::now();
+        for i in 0..50 {
+            f.arrived(t0 + Duration::from_millis(i * 20));
+        }
+        // A 300 ms hole, then the rest of the second.
+        f.arrived(t0 + Duration::from_millis(49 * 20 + 300));
+        assert_eq!(f.frames, 51);
+        assert_eq!(f.gaps, 1);
+        assert_eq!(f.worst_gap_ms, 300);
+        // 2 s expected 100 frames; 51 arrived, 1 dropped.
+        f.dropped = 1;
+        assert!((f.lost_percent(2.0) - 50.0).abs() < 0.01);
+        assert_eq!(Flow::default().lost_percent(0.0), 0.0);
     }
 
     #[test]

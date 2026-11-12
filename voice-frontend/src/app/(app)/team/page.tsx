@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { ROLE_LABEL, canManage, useMe } from "@/components/account/me-provider";
 import { EmptyState, ErrorAlert, LoadingBlock, PageHeader } from "@/components/common";
+import { HoldSoundCard } from "@/components/team/hold-sound-card";
 import { TeamsCard } from "@/components/team/teams-card";
 import {
   AlertDialog,
@@ -305,6 +306,7 @@ export default function TeamPage() {
         </Card>
       )}
       {me?.org.features.staff_calling && users.data && <TeamsCard people={users.data.users} />}
+      {me?.org.features.staff_calling && <HoldSoundCard />}
       <PersonDialog open={open} onOpenChange={setOpen} editing={editing} onSaved={users.reload} />
     </>
   );

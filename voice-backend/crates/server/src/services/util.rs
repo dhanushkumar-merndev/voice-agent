@@ -157,3 +157,45 @@ mod tests {
         assert!(check_call_hours(&all_day).is_ok());
     }
 }
+
+/// The useful part of a provider's error, e.g. Plivo's `"error"` text out
+/// of `plivo returned 400: {"error": "…"}`. At most 300 characters.
+pub fn provider_detail(err: &str) -> String {
+    let from_json = err
+        .find('{')
+        .and_then(|i| serde_json::from_str::<serde_json::Value>(&err[i..]).ok())
+        .and_then(|v| {
+            ["error", "message"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(|x| x.as_str()).map(str::to_owned))
+        });
+    from_json
+        .unwrap_or_else(|| err.to_owned())
+        .trim()
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// Keeps why a call could not be placed, for the call page. The first
+/// error wins.
+pub async fn note_call_error(db: &sqlx::PgPool, call: CallId, err: &str) {
+    let _ = sqlx::query("UPDATE calls SET error_detail = COALESCE(error_detail, $2) WHERE id = $1")
+        .bind(call.0)
+        .bind(provider_detail(err))
+        .execute(db)
+        .await;
+}
+
+#[cfg(test)]
+mod provider_detail_tests {
+    use super::provider_detail;
+
+    #[test]
+    fn picks_the_providers_message() {
+        let e = "plivo returned 400: {\n  \"api_id\": \"x\",\n  \"error\": \"from parameter is invalid.\"\n}";
+        assert_eq!(provider_detail(e), "from parameter is invalid.");
+        assert_eq!(provider_detail("connection refused"), "connection refused");
+        assert_eq!(provider_detail(&"x".repeat(500)).len(), 300);
+    }
+}

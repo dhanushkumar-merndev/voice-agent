@@ -786,6 +786,13 @@ mod tests {
             Perm::Manage
         );
         assert_eq!(required_perm(&post, "/v1/auth/logout"), Perm::Read);
+        // Anyone may listen to the hold sound; only admins change it.
+        assert_eq!(required_perm(&get, "/v1/hold-sound"), Perm::Read);
+        assert_eq!(
+            required_perm(&get, "/v1/hold-sound/preview/{sound}"),
+            Perm::Read
+        );
+        assert_eq!(required_perm(&Method::PUT, "/v1/hold-sound"), Perm::Manage);
     }
 
     #[test]

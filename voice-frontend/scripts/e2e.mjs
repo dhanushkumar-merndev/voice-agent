@@ -221,6 +221,21 @@ check(r.json?.server?.limits?.cpu_cores > 0 && r.json.server.samples.at(-1)?.mem
 const lastT = r.json?.org?.samples.at(-1)?.t ?? 0;
 r = await req("GET", `/api/v1/metrics?since=${lastT}`);
 check(r.status === 200 && r.json.org.samples.every((x) => x.t > lastT), "metrics: only newer samples when asked");
+r = await req("GET", "/api/v1/hold-sound");
+check(r.status === 200 && ["music", "ringing"].includes(r.json?.hold_sound), "hold sound: the organisation's choice", r.text);
+const holdBefore = r.json?.hold_sound;
+for (const s of ["ringing", "music"]) {
+  r = await req("PUT", "/api/v1/hold-sound", { body: { hold_sound: s } });
+  check(r.status === 200 && r.json?.hold_sound === s, `hold sound: set to ${s}`, r.text);
+}
+if (holdBefore) await req("PUT", "/api/v1/hold-sound", { body: { hold_sound: holdBefore } });
+r = await req("PUT", "/api/v1/hold-sound", { body: { hold_sound: "jazz" } });
+check(r.status === 400, "hold sound: an unknown sound is refused", r.text);
+r = await fetch(BASE + "/api/v1/hold-sound/preview/music", { headers: { cookie } });
+const holdWav = new Uint8Array(await r.arrayBuffer());
+check(r.status === 200 && r.headers.get("content-type") === "audio/wav" && holdWav.length > 100_000, "hold sound: music preview is a WAV", `${r.status} ${holdWav.length} bytes`);
+r = await req("GET", "/api/v1/hold-sound/preview/jazz");
+check(r.status === 404, "hold sound: unknown preview not found", String(r.status));
 // Only the refusal is tested: a valid PUT would overwrite the admin's real mobile.
 r = await req("PUT", "/api/v1/me/phone", { body: { phone: "12345" } });
 check(r.status === 400 && /E\.164/.test(r.json?.error?.message ?? ""), "my mobile number: an invalid number is refused", r.text);

@@ -108,6 +108,10 @@ struct CallRow {
     ended_at: Option<DateTime<Utc>>,
     duration_secs: Option<i32>,
     end_reason: Option<String>,
+    /// The provider's words when the call could not be placed.
+    error_detail: Option<String>,
+    /// Lost frames and gaps through the relay (staff calls).
+    relay_stats: Option<Value>,
     recording_key: Option<String>,
     extracted_fields: Option<Value>,
     stt_seconds: f64,
@@ -389,10 +393,13 @@ pub async fn get_call(
         "rating": call.rating,
         "rating_note": call.rating_note,
     });
+    out["relay_stats"] = json!(call.relay_stats);
     // What the call really cost (providers, Plivo) is the platform's business.
     if p.is_platform() {
         out["cost"] = cost_json(&call, state.assets.pricing.telephony.gst_percent);
         out["cost_inr"] = json!(inr(call.cost_inr + call.telephony_cost_inr.unwrap_or(0.0)));
+        // Raw provider errors can mention the platform's own account.
+        out["error_detail"] = json!(call.error_detail);
     } else if let Some(o) = out.as_object_mut() {
         o.remove("usage");
     }

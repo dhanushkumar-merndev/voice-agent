@@ -123,3 +123,31 @@ export function toE164(raw: string): string {
   if (/^0\d{10}$/.test(s)) return `+91${s.slice(1)}`;
   return s;
 }
+
+/** Plain words for why a call ended, when it did not end normally. `null` for a normal end. */
+const END_REASON: Record<string, string> = {
+  dial_failed: "The call could not be placed.",
+  staff_dial_failed: "The staff member's phone could not be rung.",
+  staff_no_answer: "The staff member did not pick up their phone.",
+  staff_hung_up: "The staff member hung up before the customer answered.",
+  no_answer: "The customer did not answer.",
+  no_staff: "Nobody in the team was available.",
+  agent_unavailable: "The AI agent for this number is missing or switched off.",
+  abandoned: "The call stopped unexpectedly (the server restarted or the line dropped).",
+  internal_error: "Something went wrong on our side.",
+  no_stream_start: "The phone line never sent audio.",
+  tts_unavailable: "The voice service was not available.",
+  busy_line: "The customer's line was busy.",
+  busy: "The customer's line was busy.",
+  rejected: "The call was declined.",
+  call_rejected: "The call was declined.",
+  unallocated_number: "The number does not exist.",
+  invalid_destination_address: "The number is not valid.",
+  insufficient_balance: "Not enough balance to place the call.",
+};
+
+export function endReasonText(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  const key = reason.trim().toLowerCase().replace(/[\s-]+/g, "_").replace(/:.*/, "");
+  return END_REASON[key] ?? null;
+}

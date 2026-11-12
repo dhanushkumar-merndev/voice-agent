@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{
     billing::{self, Kind},
-    bridge::{self, Ended, Hold, Track},
+    bridge::{self, Ended, Hold, Tracks},
     desk::{Busy, Reply},
     ivr::{Action, Media},
     registry::{CallSlot, Stage},
@@ -106,7 +106,7 @@ pub enum Outcome {
         /// When they were connected.
         connected: chrono::DateTime<chrono::Utc>,
         /// Both sides' speech.
-        tracks: (Track, Track),
+        tracks: Box<Tracks>,
     },
     /// The caller hung up.
     Gone,
@@ -416,7 +416,7 @@ async fn offer(
 enum Connect {
     Talked {
         connected: chrono::DateTime<chrono::Utc>,
-        tracks: (Track, Track),
+        tracks: Box<Tracks>,
     },
     Missed,
     Gone,
@@ -539,13 +539,14 @@ async fn connect(
         drop(guard);
         return Connect::Talked {
             connected,
-            tracks: Default::default(),
+            tracks: Box::default(),
         };
     }
     hold.stop(media).await;
     slot.set_stage(Stage::now("talking").with_user(user, name));
-    let mut tracks = (Track::default(), Track::default());
-    let ended = bridge::relay(media, &mut staff, &mut tracks, talk_limit).await;
+    let mut tracks = Tracks::live(state, call, connected);
+    let (ended, stats) = bridge::relay(media, &mut staff, &mut tracks, talk_limit).await;
+    stats.record(state, slot.id).await;
     match ended {
         Ended::Customer => bridge::hangup_any(state, leg_id, true).await,
         Ended::Staff => {
@@ -559,5 +560,8 @@ async fn connect(
     }
     drop(guard);
     tracing::info!(%call, staff = %user, ?ended, "staff call ended");
-    Connect::Talked { connected, tracks }
+    Connect::Talked {
+        connected,
+        tracks: Box::new(tracks),
+    }
 }
