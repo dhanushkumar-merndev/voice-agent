@@ -200,6 +200,10 @@ export interface CallCharge {
   pending: boolean;
   lines: ChargeLine[];
   pulse_secs?: number;
+  /** Real cost (phone + AI) included, before GST. Missing on calls charged before cost-plus billing. */
+  cost?: number;
+  /** Platform fees included, before GST. */
+  fee?: number;
   subtotal?: number;
   gst_percent?: number;
   gst?: number;

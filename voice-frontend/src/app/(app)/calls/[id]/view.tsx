@@ -24,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { compact, dateTime, duration, endReasonText, humanize, inr, languageName, ms, rupees, time } from "@/lib/format";
@@ -144,7 +145,7 @@ export function CallView({ id }: { id: string }) {
 
       <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Fact label="Length" value={duration(c.duration_secs)} sub={humanize(c.end_reason)} />
-        <Fact label="Charge" value={c.charge.total === null ? "—" : rupees(c.charge.total)} sub={chargeSub(c)} />
+        <Fact label="Charge" value={c.charge.total === null ? "—" : rupees(c.charge.total)} sub={chargeSub(c)} hint={chargeHint(c)} />
         {c.handled_by === "staff" ? (
           <Fact label="Talked with" value={c.staff_name ?? "Staff"} sub={c.connected_at ? `connected ${time(c.connected_at)}` : undefined} />
         ) : (
@@ -283,12 +284,45 @@ function IvrPath({ c }: { c: CallDetail }) {
   );
 }
 
-function Fact({ label, value, sub }: { label: string; value: React.ReactNode; sub?: string }) {
-  return (
-    <div className="rounded-xl border bg-card p-3">
+function Fact({ label, value, sub, hint }: { label: string; value: React.ReactNode; sub?: string; hint?: React.ReactNode }) {
+  const card = (
+    <div className={cn("rounded-xl border bg-card p-3", hint && "cursor-help")} tabIndex={hint ? 0 : undefined}>
       <p className="text-xs text-muted-foreground">{label}</p>
       <p className="mt-0.5 text-lg font-semibold tabular-nums">{value}</p>
       {sub && <p className="truncate text-xs text-muted-foreground">{sub}</p>}
+    </div>
+  );
+  if (!hint) return card;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{card}</TooltipTrigger>
+      <TooltipContent side="bottom">{hint}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Hover breakdown of a call's charge: cost, fee, before GST, GST, total. */
+function chargeHint(c: CallDetail): React.ReactNode {
+  const k = c.charge;
+  if (k.total === null || k.before_billing || k.subtotal === undefined) return undefined;
+  const rows: [string, number][] = [
+    ...(k.cost !== undefined ? ([["Calls and AI", k.cost]] as [string, number][]) : []),
+    ...(k.fee !== undefined ? ([["Fee", k.fee]] as [string, number][]) : []),
+    ["Before GST", k.subtotal],
+    [`GST ${k.gst_percent ?? 0}%`, k.gst ?? 0],
+  ];
+  return (
+    <div className="grid min-w-44 gap-0.5 tabular-nums">
+      {rows.map(([label, v]) => (
+        <div key={label} className="flex justify-between gap-6">
+          <span>{label}</span>
+          <span>{rupees(v)}</span>
+        </div>
+      ))}
+      <div className="mt-1 flex justify-between gap-6 border-t border-current/20 pt-1 font-semibold">
+        <span>Total</span>
+        <span>{rupees(k.total)}</span>
+      </div>
     </div>
   );
 }
