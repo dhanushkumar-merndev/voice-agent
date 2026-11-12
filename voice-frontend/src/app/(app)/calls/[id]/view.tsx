@@ -375,7 +375,13 @@ function Lead({ c }: { c: CallDetail }) {
         </CardHeader>
         <CardContent>
           <p className="text-sm text-muted-foreground">
-            {c.in_progress ? "Extracted when the call ends." : c.answered_at ? "Extracting lead details…" : "Nothing to extract."}
+            {c.in_progress
+              ? "Extracted when the call ends."
+              : !c.answered_at
+                ? "Nothing to extract."
+                : c.ended_at && Date.now() - new Date(c.ended_at).getTime() > 3_600_000
+                  ? "Lead details could not be extracted."
+                  : "Extracting lead details…"}
           </p>
         </CardContent>
       </Card>

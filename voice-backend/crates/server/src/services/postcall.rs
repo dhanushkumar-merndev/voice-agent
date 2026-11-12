@@ -171,6 +171,9 @@ async fn retranscribe(state: &AppState, call: CallId, clips: Vec<(i32, bytes::By
         url: state.config.sarvam.stt_rest_url.clone(),
         model: state.config.sarvam.stt_rest_model.clone(),
         api_key: key.expose().to_owned(),
+        // Callers switch languages; each turn is detected on its own.
+        language: None,
+        keyterms: super::util::call_keyterms(state, call).await,
     };
     let results: Vec<_> = futures_util::stream::iter(clips)
         .map(|(seq, clip)| {

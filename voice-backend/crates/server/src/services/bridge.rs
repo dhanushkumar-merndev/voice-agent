@@ -509,9 +509,15 @@ impl LiveTranscript {
                 url: state.config.sarvam.stt_rest_url.clone(),
                 model: state.config.sarvam.stt_rest_model.clone(),
                 api_key: key.expose().to_owned(),
+                language: None,
+                keyterms: Vec::new(),
             });
         let state = state.clone();
         let worker = tokio::spawn(async move {
+            let mut config = config;
+            if let Some(c) = config.as_mut() {
+                c.keyterms = super::util::call_keyterms(&state, call).await;
+            }
             let limit = Arc::new(tokio::sync::Semaphore::new(4));
             let mut jobs = tokio::task::JoinSet::new();
             while let Some(clip) = rx.recv().await {

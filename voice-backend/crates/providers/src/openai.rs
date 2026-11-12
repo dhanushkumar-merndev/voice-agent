@@ -29,6 +29,9 @@ use crate::{
     ProviderError,
 };
 
+/// Longest a non-streaming completion may take, response included.
+const COMPLETE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
 /// OpenAI-compatible provider.
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatLlm {
@@ -52,14 +55,19 @@ impl OpenAiCompatLlm {
         stream: bool,
     ) -> Result<reqwest::Response, ProviderError> {
         let body = request_body(endpoint, request, stream);
-        let resp = self
+        let mut req = self
             .http
             .post(&endpoint.url)
             .bearer_auth(&self.api_key)
             .header("api-subscription-key", &self.api_key)
-            .json(&body)
-            .send()
-            .await?;
+            .json(&body);
+        if !stream {
+            // One-shot requests (lead extraction, reviews, edits) must not
+            // wait forever on a stalled provider; streams have their own
+            // first-token timeout.
+            req = req.timeout(COMPLETE_TIMEOUT);
+        }
+        let resp = req.send().await?;
         if resp.status().is_success() {
             return Ok(resp);
         }

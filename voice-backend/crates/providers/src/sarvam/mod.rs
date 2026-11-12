@@ -4,7 +4,9 @@ mod batch;
 mod stt;
 mod tts;
 
-pub use batch::{transcribe_wav, BatchTranscript, SarvamBatchSttConfig, BATCH_MAX_SECONDS};
+pub use batch::{
+    clean_keyterms, transcribe_wav, BatchTranscript, SarvamBatchSttConfig, BATCH_MAX_SECONDS,
+};
 pub use stt::{SarvamStt, SarvamSttConfig};
 pub use tts::{SarvamTts, SarvamTtsConfig};
 

@@ -108,6 +108,24 @@ pub fn percentile(values: &[i64], p: f64) -> Option<i64> {
     v.get(rank.saturating_sub(1).min(v.len() - 1)).copied()
 }
 
+/// Names to help speech-to-text spell them right on `call`: the
+/// organisation's name, its people, its teams and the call's staff member.
+pub async fn call_keyterms(state: &crate::state::AppState, call: CallId) -> Vec<String> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "WITH c AS (SELECT tenant_id, user_id FROM calls WHERE id = $1) \
+         SELECT t.name FROM tenants t, c WHERE t.id = c.tenant_id \
+         UNION SELECT u.display_name FROM users u, c \
+           WHERE u.active AND (u.tenant_id = c.tenant_id OR u.id = c.user_id) \
+         UNION SELECT tm.name FROM teams tm, c WHERE tm.tenant_id = c.tenant_id \
+         LIMIT 100",
+    )
+    .bind(call.0)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    providers::sarvam::clean_keyterms(rows.into_iter().map(|(n,)| n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

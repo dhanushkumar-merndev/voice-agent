@@ -372,7 +372,7 @@ const VOICEMAIL_PIECE_SECS: usize = 28;
 /// summary. Without Sarvam (fake mode) the turn says how long it was.
 async fn voicemail(state: &AppState, call: CallId, language: &str, audio: Vec<u8>) {
     let secs = audio.len() as f64 / f64::from(audio::SAMPLE_RATE);
-    let text = match transcribe(state, call, &audio).await {
+    let text = match transcribe(state, call, language, &audio).await {
         Some(t) if !t.trim().is_empty() => t,
         _ => format!("(Voicemail, {secs:.0} seconds; no transcript)"),
     };
@@ -399,7 +399,12 @@ async fn voicemail(state: &AppState, call: CallId, language: &str, audio: Vec<u8
 
 /// Batch speech-to-text of the whole voicemail, piece by piece. `None`
 /// without Sarvam.
-async fn transcribe(state: &AppState, call: CallId, audio: &[u8]) -> Option<String> {
+async fn transcribe(
+    state: &AppState,
+    call: CallId,
+    language: &str,
+    audio: &[u8],
+) -> Option<String> {
     let key = state.config.sarvam.api_key.as_ref()?;
     if state.config.provider_mode == common::config::ProviderMode::Fake {
         return None;
@@ -408,6 +413,9 @@ async fn transcribe(state: &AppState, call: CallId, audio: &[u8]) -> Option<Stri
         url: state.config.sarvam.stt_rest_url.clone(),
         model: state.config.sarvam.stt_rest_model.clone(),
         api_key: key.expose().to_owned(),
+        // The menu's language: callers mostly answer in it.
+        language: Some(language.to_owned()).filter(|l| !l.is_empty()),
+        keyterms: super::util::call_keyterms(state, call).await,
     };
     let piece = VOICEMAIL_PIECE_SECS * audio::SAMPLE_RATE as usize;
     let mut text = Vec::new();

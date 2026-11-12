@@ -270,6 +270,18 @@ pub fn spawn_housekeeping(state: &AppState) {
         });
     }
     {
+        // A lead extraction that failed (provider down or slow) is tried
+        // again every 10 minutes, for an hour after the call ended.
+        let s = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                tick.tick().await;
+                retry_extractions(&s).await;
+            }
+        });
+    }
+    {
         let s = state.clone();
         let warm = s.providers.configured && s.config.provider_mode == ProviderMode::Sarvam;
         tokio::spawn(async move {
@@ -332,6 +344,27 @@ async fn retry_telephony_costs(state: &AppState) {
             uuid,
         )
         .await;
+    }
+}
+
+async fn retry_extractions(state: &AppState) {
+    if state.config.provider_mode == ProviderMode::Fake {
+        return;
+    }
+    let rows: Vec<(uuid::Uuid,)> = sqlx::query_as(
+        "SELECT id FROM calls c WHERE extracted_fields IS NULL AND answered_at IS NOT NULL \
+         AND ended_at BETWEEN now() - interval '1 hour' AND now() - interval '5 minutes' \
+         AND EXISTS (SELECT 1 FROM call_turns t WHERE t.call_id = c.id AND t.role = 'user') \
+         ORDER BY ended_at DESC LIMIT 10",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    for (id,) in rows {
+        let call = common::ids::CallId(id);
+        if let Err(e) = crate::services::postcall::extract(state, call).await {
+            tracing::warn!(%call, error = %e, "lead extraction retry failed");
+        }
     }
 }
 

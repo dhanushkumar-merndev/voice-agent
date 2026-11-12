@@ -21,6 +21,29 @@ pub struct SarvamBatchSttConfig {
     pub model: String,
     /// `api-subscription-key`.
     pub api_key: String,
+    /// Expected language (BCP-47, e.g. `en-IN`); `None` = auto-detect.
+    pub language: Option<String>,
+    /// Names and words to expect (up to 50, each up to 64 characters;
+    /// `saaras:v4` only). They make names like the caller's or the staff's
+    /// come out right.
+    pub keyterms: Vec<String>,
+}
+
+/// The `keyterms` Sarvam accepts: trimmed, 1–64 characters, no duplicates,
+/// at most 50.
+pub fn clean_keyterms(terms: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in terms {
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let n = t.chars().count();
+        if (1..=64).contains(&n) && !out.iter().any(|o| o.eq_ignore_ascii_case(&t)) {
+            out.push(t);
+        }
+        if out.len() == 50 {
+            break;
+        }
+    }
+    out
 }
 
 /// One batch transcription result.
@@ -33,7 +56,7 @@ pub struct BatchTranscript {
     pub language_code: Option<String>,
 }
 
-/// Transcribes one WAV clip with auto-detected language.
+/// Transcribes one WAV clip (auto-detected language unless one is set).
 pub async fn transcribe_wav(
     http: &reqwest::Client,
     config: &SarvamBatchSttConfig,
@@ -43,15 +66,29 @@ pub async fn transcribe_wav(
         .file_name("turn.wav")
         .mime_str("audio/wav")
         .map_err(|e| ProviderError::Protocol(e.to_string()))?;
-    let form = Form::new()
+    let mut form = Form::new()
         .part("file", file)
         .text("model", config.model.clone())
         .text("mode", "transcribe")
-        .text("language_code", "unknown");
+        .text(
+            "language_code",
+            config
+                .language
+                .clone()
+                .unwrap_or_else(|| "unknown".to_owned()),
+        );
+    if !config.keyterms.is_empty() && config.model.starts_with("saaras:v4") {
+        form = form.text(
+            "keyterms",
+            serde_json::to_string(&config.keyterms).unwrap_or_default(),
+        );
+    }
     let resp = http
         .post(&config.url)
         .header("api-subscription-key", &config.api_key)
         .multipart(form)
+        // A 30 s clip takes a few seconds; never hang a call's post-processing.
+        .timeout(std::time::Duration::from_secs(45))
         .send()
         .await?;
     let status = resp.status().as_u16();
@@ -73,6 +110,23 @@ pub async fn transcribe_wav(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keyterms_are_cleaned() {
+        let t = super::clean_keyterms(
+            [
+                "  Star  Growth Hub ",
+                "star growth hub",
+                "",
+                &"x".repeat(65),
+                "Dikshita",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(t, vec!["Star Growth Hub".to_owned(), "Dikshita".to_owned()]);
+        let many = super::clean_keyterms((0..80).map(|i| format!("t{i}")));
+        assert_eq!(many.len(), 50);
+    }
+
     use super::*;
 
     #[test]
