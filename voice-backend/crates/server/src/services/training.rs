@@ -424,6 +424,12 @@ pub async fn save_feedback(
     Ok(())
 }
 
+/// Whether a call was handled by an AI agent (NULL = calls placed before
+/// inbound calls existed), the only kind the review grades.
+pub fn reviewable(handled_by: Option<&str>) -> bool {
+    !matches!(handled_by, Some("staff" | "ivr" | "none"))
+}
+
 /// Reviews a finished call: stores the score and mistakes on the call and
 /// the suggested lessons for its agent (applied at once when the agent
 /// auto-applies). `feedback` is a person's note to turn into a lesson.
@@ -433,16 +439,22 @@ pub async fn review(
     call: CallId,
     feedback: Option<&Feedback>,
 ) -> Result<Review, AppError> {
-    let row: Option<(Option<uuid::Uuid>, String, Option<String>)> = sqlx::query_as(
-        "SELECT agent_id, system_prompt, end_reason FROM calls WHERE id = $1 AND tenant_id = $2",
+    type CallRow = (Option<uuid::Uuid>, String, Option<String>, Option<String>);
+    let row: Option<CallRow> = sqlx::query_as(
+        "SELECT agent_id, system_prompt, end_reason, handled_by FROM calls WHERE id = $1 AND tenant_id = $2",
     )
     .bind(call.0)
     .bind(tenant.0)
     .fetch_optional(&state.db)
     .await?;
-    let Some((agent_id, instructions, end_reason)) = row else {
+    let Some((agent_id, instructions, end_reason, handled_by)) = row else {
         return Err(AppError::not_found("call not found"));
     };
+    if !reviewable(handled_by.as_deref()) {
+        return Err(AppError::bad_request(
+            "only AI agent calls are reviewed; this call was handled by a person or the menu",
+        ));
+    }
     let turns: Vec<(String, String)> =
         sqlx::query_as("SELECT role, text FROM call_turns WHERE call_id = $1 ORDER BY seq")
             .bind(call.0)

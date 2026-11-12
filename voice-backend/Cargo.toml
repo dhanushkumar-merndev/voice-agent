@@ -43,7 +43,7 @@ sqlx = { version = "0.8", default-features = false, features = [
     "derive",
     "migrate",
 ] }
-aws-sdk-s3 = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 
 # Errors, observability
 thiserror = "2"
@@ -76,7 +76,7 @@ hmac = "0.12"
 hound = "3.5"
 mimalloc = { version = "0.1", default-features = false }
 moka = { version = "0.12", features = ["sync"] }
-pdf-extract = "0.9"
+pdf-extract = "0.12"
 rand = "0.9"
 regex = "1"
 sha2 = "0.10"

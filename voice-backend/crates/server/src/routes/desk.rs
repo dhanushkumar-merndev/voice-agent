@@ -399,7 +399,12 @@ async fn check_team(state: &AppState, tenant: TenantId, t: &TeamBody) -> Result<
         return Err(AppError::bad_request("a team has at most 200 members"));
     }
     let found: (i64,) =
-        sqlx::query_as("SELECT count(*) FROM users WHERE id = ANY($1) AND tenant_id = $2")
+        // People of this organisation, or the platform owner (who belongs to
+        // no organisation but may answer any organisation's calls).
+        sqlx::query_as(
+            "SELECT count(*) FROM users WHERE id = ANY($1) \
+             AND (tenant_id = $2 OR (tenant_id IS NULL AND role = 'super_admin'))",
+        )
             .bind(&t.member_ids)
             .bind(tenant.0)
             .fetch_one(&state.db)
@@ -409,7 +414,7 @@ async fn check_team(state: &AppState, tenant: TenantId, t: &TeamBody) -> Result<
     unique.dedup();
     if found.0 as usize != unique.len() {
         return Err(AppError::bad_request(
-            "every member must be a person in this organisation",
+            "every member must be a person in this organisation (or the platform admin)",
         ));
     }
     Ok(())

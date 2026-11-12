@@ -156,6 +156,9 @@ export interface CallDetail {
       extraction: number;
       review: number;
       stt_retranscribe: number;
+      stt_staff: number;
+      stt_voicemail: number;
+      tts_ivr: number;
       total: number;
       tts_cached_chars: number;
     };

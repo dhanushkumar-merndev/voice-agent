@@ -305,7 +305,25 @@ export default function TeamPage() {
           </CardContent>
         </Card>
       )}
-      {me?.org.features.staff_calling && users.data && <TeamsCard people={users.data.users} />}
+      {me?.org.features.staff_calling && users.data && (
+        <TeamsCard
+          people={
+            // The platform admin belongs to no organisation, but may answer this one's calls.
+            me.user?.role === "super_admin"
+              ? [
+                  ...users.data.users,
+                  {
+                    ...me.user,
+                    display_name: `${me.user.display_name} (you)`,
+                    active: true,
+                    last_login_at: null,
+                    created_at: "",
+                  },
+                ]
+              : users.data.users
+          }
+        />
+      )}
       {me?.org.features.staff_calling && <HoldSoundCard />}
       <PersonDialog open={open} onOpenChange={setOpen} editing={editing} onSaved={users.reload} />
     </>

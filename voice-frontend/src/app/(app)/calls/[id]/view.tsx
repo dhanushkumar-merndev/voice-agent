@@ -180,7 +180,7 @@ export function CallView({ id }: { id: string }) {
           {c.direction === "inbound" && <IvrPath c={c} />}
           <Recording c={c} />
           <Lead c={c} />
-          <CallReviewCard key={`${c.review?.reviewed_at ?? ""}-${c.rating ?? ""}`} c={c} reload={call.reload} />
+          {c.handled_by === "ai" && <CallReviewCard key={`${c.review?.reviewed_at ?? ""}-${c.rating ?? ""}`} c={c} reload={call.reload} />}
           {(c.appointments.length > 0 || c.follow_ups.length > 0) && (
             <Card>
               <CardHeader>
@@ -509,6 +509,9 @@ function Cost({ c }: { c: CallDetail }) {
     ["Text-to-speech", k.ai.tts, `${compact(usage.tts_chars)} chars${k.ai.tts_cached_chars ? `, ${k.ai.tts_cached_chars} cached free` : ""}`],
     ["Greeting audio", k.ai.tts_greeting, k.ai.tts_greeting > 0 ? "new greeting, cached for next calls" : "cached, free"],
     ["LLM", k.ai.llm, k.ai.llm_estimated > 0 ? `incl. ${inr(k.ai.llm_estimated)} estimated for interrupted replies` : undefined],
+    ...(k.ai.stt_staff > 0 ? [["Transcription, both sides", k.ai.stt_staff] as [string, number]] : []),
+    ...(k.ai.tts_ivr > 0 ? [["Menu voice", k.ai.tts_ivr, "new lines, cached for next calls"] as [string, number, string]] : []),
+    ...(k.ai.stt_voicemail > 0 ? [["Voicemail transcription", k.ai.stt_voicemail] as [string, number]] : []),
     ["Lead extraction", k.ai.extraction],
     ["Call review", k.ai.review],
     [
@@ -530,7 +533,7 @@ function Cost({ c }: { c: CallDetail }) {
       <CardContent>
         <Table>
           <TableBody>
-            {rows.map(([label, v, note]) => (
+            {(c.handled_by === "ai" ? rows : rows.filter(([, v]) => v !== 0)).map(([label, v, note]) => (
               <TableRow key={label}>
                 <TableCell className="py-1.5">
                   {label}

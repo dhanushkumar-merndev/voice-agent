@@ -191,6 +191,12 @@ fn cost_json(call: &CallRow, gst_percent: f64) -> Value {
             "review": inr(part("review")),
             // Post-call batch STT of the caller's turns.
             "stt_retranscribe": inr(part("stt_retranscribe")),
+            // Staff calls: both sides transcribed as they speak.
+            "stt_staff": inr(part("stt_staff")),
+            // Voicemail message transcribed.
+            "stt_voicemail": inr(part("stt_voicemail")),
+            // IVR menu lines synthesized for this call (not yet cached).
+            "tts_ivr": inr(part("tts_ivr")),
             "total": inr(call.cost_inr),
             // Reply characters played from cached audio (not billed by TTS).
             "tts_cached_chars": call.cost_breakdown.get("tts_cached_chars").and_then(Value::as_u64).unwrap_or(0),
@@ -726,7 +732,16 @@ pub async fn call_feedback(
         )));
     }
     training::save_feedback(&state, p.tenant, id, &feedback).await?;
-    let reviewing = feedback.rating < 0 || !feedback.note.trim().is_empty();
+    let handled_by: Option<String> =
+        sqlx::query_scalar("SELECT handled_by FROM calls WHERE id = $1 AND tenant_id = $2")
+            .bind(id.0)
+            .bind(p.tenant.0)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(AppError::from)?
+            .flatten();
+    let reviewing = training::reviewable(handled_by.as_deref())
+        && (feedback.rating < 0 || !feedback.note.trim().is_empty());
     if reviewing {
         let state = state.clone();
         tokio::spawn(async move {
