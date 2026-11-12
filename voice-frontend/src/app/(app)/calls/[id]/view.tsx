@@ -311,6 +311,9 @@ function chargeHint(c: CallDetail): React.ReactNode {
     ["Before GST", k.subtotal],
     [`GST ${k.gst_percent ?? 0}%`, k.gst ?? 0],
   ];
+  // Per minute of actual talk, so the price can be compared across calls.
+  const secs = k.lines.reduce((sum, l) => sum + l.secs, 0);
+  const mins = secs / 60;
   return (
     <div className="grid min-w-44 gap-0.5 tabular-nums">
       {rows.map(([label, v]) => (
@@ -323,6 +326,22 @@ function chargeHint(c: CallDetail): React.ReactNode {
         <span>Total</span>
         <span>{rupees(k.total)}</span>
       </div>
+      {mins > 0 && (
+        <div className="mt-1 grid gap-0.5 border-t border-current/20 pt-1">
+          <div className="flex justify-between gap-6">
+            <span>Talk time</span>
+            <span>{duration(secs)}</span>
+          </div>
+          <div className="flex justify-between gap-6 font-semibold">
+            <span>Per minute</span>
+            <span>{rupees(k.total / mins)}</span>
+          </div>
+          <div className="flex justify-between gap-6 opacity-80">
+            <span>Per minute before GST</span>
+            <span>{rupees(k.subtotal / mins)}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
