@@ -93,6 +93,14 @@ pub enum AppError {
         /// Message safe to show to API clients.
         message: String,
     },
+    /// Too many requests, with how long to wait before trying again.
+    #[error("{message}")]
+    Limited {
+        /// Message safe to show to API clients.
+        message: String,
+        /// Seconds until a retry can succeed (the `Retry-After` header).
+        retry_after_secs: u32,
+    },
     /// Database failure (details are logged, not returned).
     #[error("database error: {0}")]
     Db(#[from] sqlx::Error),
@@ -113,6 +121,29 @@ impl AppError {
         }
     }
 
+    /// A `rate_limited` error that tells the client how long to wait.
+    pub fn limited(message: impl Into<String>, retry_after_secs: u32) -> Self {
+        Self::Limited {
+            message: message.into(),
+            retry_after_secs,
+        }
+    }
+
+    /// Seconds a client should wait before retrying, for `rate_limited`
+    /// errors (a minute when the error does not say).
+    pub fn retry_after_secs(&self) -> Option<u32> {
+        match self {
+            Self::Limited {
+                retry_after_secs, ..
+            } => Some(*retry_after_secs),
+            Self::Api {
+                code: ErrorCode::RateLimited,
+                ..
+            } => Some(60),
+            _ => None,
+        }
+    }
+
     /// Shorthand for a `bad_request` error.
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::BadRequest, message)
@@ -127,6 +158,7 @@ impl AppError {
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::Api { code, .. } => *code,
+            Self::Limited { .. } => ErrorCode::RateLimited,
             Self::Db(sqlx::Error::RowNotFound) => ErrorCode::NotFound,
             Self::Db(_) | Self::Storage(_) | Self::Internal(_) => ErrorCode::Internal,
         }
@@ -136,7 +168,7 @@ impl AppError {
     /// replaced with a generic message.
     pub fn public_message(&self) -> String {
         match self {
-            Self::Api { message, .. } => message.clone(),
+            Self::Api { message, .. } | Self::Limited { message, .. } => message.clone(),
             Self::Db(sqlx::Error::RowNotFound) => "not found".to_owned(),
             Self::Db(_) | Self::Storage(_) | Self::Internal(_) => {
                 "internal server error".to_owned()
@@ -154,6 +186,17 @@ mod tests {
         let err = AppError::Storage("bucket xyz: AccessDenied for key minio".into());
         assert_eq!(err.code(), ErrorCode::Internal);
         assert_eq!(err.public_message(), "internal server error");
+    }
+
+    #[test]
+    fn rate_limits_say_how_long_to_wait() {
+        let err = AppError::limited("slow down", 7);
+        assert_eq!(err.code(), ErrorCode::RateLimited);
+        assert_eq!(err.public_message(), "slow down");
+        assert_eq!(err.retry_after_secs(), Some(7));
+        let plain = AppError::new(ErrorCode::RateLimited, "busy");
+        assert_eq!(plain.retry_after_secs(), Some(60));
+        assert_eq!(AppError::bad_request("no").retry_after_secs(), None);
     }
 
     #[test]

@@ -408,6 +408,15 @@ impl CallRegistry {
             .count()
     }
 
+    /// Calls in flight on the whole platform (a staff member's mobile leg
+    /// is part of its call).
+    pub fn count_calls(&self) -> usize {
+        self.calls
+            .iter()
+            .filter(|e| !e.value().is_staff_leg())
+            .count()
+    }
+
     /// `true` when no calls are in flight.
     pub fn is_empty(&self) -> bool {
         self.calls.is_empty()

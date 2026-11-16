@@ -32,13 +32,32 @@
 - [x] **Samurai light/dark switch**: a blade cuts from the button, the page
       jolts and splits open along the cut.
 
+## Done (2026-11-12): production audit
+
+- [x] **Rate limits**: sign-in per address, wrong keys per address, requests
+      per sign-in or key, password tries, inbound calls per caller, and an
+      optional cap on calls at once for the whole platform
+      (`API_RATE_LIMIT_PER_MIN`, `MAX_ACTIVE_CALLS`; table in the README).
+- [x] **Staff-leg phone cost** cannot be added twice or lost, and is fetched
+      again if Plivo is late.
+- [x] **"Live now"** on the dashboard counts your organisation's calls only.
+- [x] **`/metrics`** is closed to anything that came through a proxy or the
+      tunnel.
+- [x] **Security headers** on the dashboard and in Caddy.
+- [x] Thumbs-down reviews are limited; only the platform admin can add the
+      platform admin to a team; statistics are cached for 15 s; index for
+      latency statistics; dashboard dependency advisories cleared.
+
+Not done, your call: charging unanswered click-to-call legs.
+
 ## Live checks still to do (see `live-test-checklist.md`)
 
 - [x] Click-to-call (2026-11-10: connected, transcript, summary, ₹2.95 charged).
 - [ ] Click-to-call again: hold music while the customer rings, transcript lines
       appear during the call, "Audio relay healthy" line afterwards.
 - [ ] AI agent outbound call.
-- [ ] Inbound: IVR menu, AI, voicemail.
+- [x] Inbound: IVR menu, voicemail, staff queue (2026-11-12).
+- [ ] Inbound call answered by the AI agent (menu key → agent).
 - [ ] Inbound staff queue (press 2 → offer → Accept), music while waiting.
 - [ ] Busy reject, two calls at once, prepaid refusal.
 - [ ] Android app on a real phone.

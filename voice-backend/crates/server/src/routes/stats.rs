@@ -108,6 +108,25 @@ pub async fn stats(
     Query(q): Query<StatsQuery>,
 ) -> ApiResult<Json<Value>> {
     let days = q.days.unwrap_or(30).clamp(1, 365);
+    // Every open dashboard asks for this twice a minute; the sums are
+    // kept for a few seconds per organisation, range and kind of viewer
+    // (only the platform owner sees real costs).
+    let key = (p.tenant, days, p.is_platform());
+    let mut out = match state.stats_cache.get(&key) {
+        Some(cached) => cached,
+        None => {
+            let fresh = fresh_stats(&state, &p, days).await?;
+            state.stats_cache.insert(key, fresh.clone());
+            fresh
+        }
+    };
+    // Live, and this organisation's only.
+    out["totals"]["active_calls"] = json!(state.calls.count_for(p.tenant));
+    Ok(Json(out))
+}
+
+/// The statistics, computed from the database.
+async fn fresh_stats(state: &AppState, p: &Principal, days: i64) -> ApiResult<Value> {
     let today = Utc::now()
         .with_timezone(&chrono_tz::Asia::Kolkata)
         .date_naive();
@@ -258,24 +277,24 @@ pub async fn stats(
             v
         })
         .collect();
-    let by_status = group_counts(&state, p.tenant, "status", first).await?;
+    let by_status = group_counts(state, p.tenant, "status", first).await?;
     let by_language = group_counts(
-        &state,
+        state,
         p.tenant,
         "COALESCE(detected_language, language)",
         first,
     )
     .await?;
-    let by_end_reason = group_counts(&state, p.tenant, "end_reason", first).await?;
+    let by_end_reason = group_counts(state, p.tenant, "end_reason", first).await?;
     let by_interest = group_counts(
-        &state,
+        state,
         p.tenant,
         "extracted_fields->>'interest_level'",
         first,
     )
     .await?;
 
-    let other = off_call_spend(&state, p.tenant, window_tail(), first).await?;
+    let other = off_call_spend(state, p.tenant, window_tail(), first).await?;
     let talk_min = t.talk_secs as f64 / 60.0;
     // Per-call figures use call spend only; the total includes off-call spend.
     let calls_excl = t.ai + t.telephony;
@@ -294,7 +313,7 @@ pub async fn stats(
             "talk_minutes": inr(talk_min),
             "avg_call_secs": (t.answered > 0).then(|| (t.talk_secs as f64 / t.answered as f64).round()),
             "appointments_booked": booked,
-            "active_calls": state.calls.len(),
+            "active_calls": 0,
             "stt_seconds": inr(t.stt_seconds),
             "tts_chars": t.tts_chars,
             "reviewed_calls": t.reviewed,
@@ -350,7 +369,7 @@ pub async fn stats(
             t.remove("tts_chars");
         }
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// `GET /v1/options`: personas, languages and voices, models and limits a

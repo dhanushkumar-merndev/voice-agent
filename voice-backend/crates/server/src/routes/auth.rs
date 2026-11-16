@@ -10,6 +10,7 @@ use crate::{
     error::ApiResult,
     services::auth::{self, Actor, LoginRequest, Perm, Principal},
     services::billing,
+    services::ratelimit::Client,
     state::AppState,
 };
 
@@ -20,9 +21,13 @@ fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, AppError> {
 
 /// `POST /v1/auth/login` (no credentials needed): `{username, password,
 /// device?}` → `{token, expires_at, user, org}`.
-pub async fn login(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
+pub async fn login(
+    State(state): State<AppState>,
+    client: Client,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
     let req: LoginRequest = parse(&body)?;
-    Ok(Json(auth::login(&state, req).await?))
+    Ok(Json(auth::login(&state, req, client.ip).await?))
 }
 
 /// `POST /v1/auth/logout`: ends this sign-in.
@@ -133,6 +138,8 @@ pub async fn change_password(
     };
     let req: ChangePassword = parse(&body)?;
     auth::check_password(&req.new_password)?;
+    // An open session must not be a way to guess the password.
+    state.limits.password_try(id)?;
     let (hash,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = $1")
         .bind(id)
         .fetch_one(&state.db)

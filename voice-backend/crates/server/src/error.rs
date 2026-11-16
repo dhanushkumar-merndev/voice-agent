@@ -1,7 +1,7 @@
 //! HTTP rendering of [`AppError`].
 
 use axum::{
-    http::StatusCode,
+    http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -29,7 +29,13 @@ impl IntoResponse for ApiError {
             tracing::error!(error = %self.0, code = code.as_str(), "request failed");
         }
         let body = json!({ "error": { "code": code, "message": self.0.public_message() } });
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if let Some(secs) = self.0.retry_after_secs() {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
+        }
+        response
     }
 }
 

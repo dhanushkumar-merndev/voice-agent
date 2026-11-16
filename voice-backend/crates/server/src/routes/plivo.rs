@@ -422,6 +422,10 @@ async fn take_inbound(
     if state.lifecycle.is_draining() {
         return Err("server is shutting down".into());
     }
+    // Someone ringing again and again must not run up the organisation's bill.
+    if !state.limits.inbound(number, caller) {
+        return Err("too many calls from this caller in the last minute".into());
+    }
     let (tenant, route) = inbound::number_route(state, number)
         .await
         .map_err(|e| e.to_string())?

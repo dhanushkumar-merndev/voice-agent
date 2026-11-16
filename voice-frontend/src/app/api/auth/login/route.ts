@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import { BACKEND_URL } from "@/lib/server-config";
+import { BACKEND_URL, visitorAddress } from "@/lib/server-config";
 import { SESSION_COOKIE, cookieOptions, encodeSession, sessionsConfigured } from "@/lib/session";
 
 interface BackendLogin {
@@ -24,7 +24,8 @@ export async function POST(request: NextRequest) {
   try {
     res = await fetch(`${BACKEND_URL}/v1/auth/login`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // With the visitor's address: sign-in attempts are limited per address.
+      headers: { "content-type": "application/json", ...visitorAddress(request) },
       body: JSON.stringify({ username, password, device: "web" }),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),

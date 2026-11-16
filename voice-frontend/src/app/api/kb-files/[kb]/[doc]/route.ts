@@ -19,7 +19,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/kb-files
   let signed: string | null = null;
   try {
     const res = await fetch(`${BACKEND_URL}/v1/knowledge-bases/${kb}/documents/${doc}`, {
-      headers: backendAuth(session),
+      headers: backendAuth(session, request),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });

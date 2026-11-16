@@ -740,8 +740,11 @@ pub async fn call_feedback(
             .await
             .map_err(AppError::from)?
             .flatten();
+    // The review is paid for by the platform, so it has the same limit as
+    // other such requests; over it, the rating is kept and nothing more.
     let reviewing = training::reviewable(handled_by.as_deref())
-        && (feedback.rating < 0 || !feedback.note.trim().is_empty());
+        && (feedback.rating < 0 || !feedback.note.trim().is_empty())
+        && crate::services::util::check_spend_rate(&state, p.tenant).is_ok();
     if reviewing {
         let state = state.clone();
         tokio::spawn(async move {

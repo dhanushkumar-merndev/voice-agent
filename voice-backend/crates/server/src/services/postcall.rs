@@ -539,19 +539,8 @@ pub async fn fetch_telephony_cost(state: AppState, call: CallId, call_uuid: Stri
         tracing::warn!(%call, "Plivo call record had no cost after 60 s");
         return;
     };
-    // Staff mobile legs of the call are added on top.
-    let result = sqlx::query(
-        "UPDATE calls SET telephony_cost_inr = $2 + COALESCE((SELECT sum(telephony_cost_inr) FROM call_legs WHERE call_id = $1), 0), \
-         telephony_billed_secs = $3, telephony_rate_inr_per_min = $4 WHERE id = $1",
-    )
-    .bind(call.0)
-    .bind(amount)
-    .bind(billed)
-    .bind(rate)
-    .execute(&state.db)
-    .await;
-    match result {
-        Ok(_) => {
+    match store_call_cost(&state.db, call, amount, billed, rate).await {
+        Ok(()) => {
             record_cost("telephony", "plivo", amount);
             tracing::info!(%call, inr = amount, plivo_amount = raw, billed_secs = ?billed, "telephony cost stored");
             // The charge includes the phone cost, so it waited for this.
@@ -565,31 +554,100 @@ pub async fn fetch_telephony_cost(state: AppState, call: CallId, call_uuid: Stri
 /// call's phone cost.
 pub async fn fetch_leg_cost(state: AppState, leg: CallId, call: CallId, call_uuid: String) {
     let Some((amount, _, _, _)) = plivo_cost(&state, &call_uuid).await else {
+        tracing::warn!(%call, %leg, "Plivo staff leg record had no cost after 60 s");
         return;
     };
-    let result = async {
-        let mut tx = state.db.begin().await?;
-        sqlx::query("UPDATE call_legs SET telephony_cost_inr = $2 WHERE id = $1 AND telephony_cost_inr IS NULL")
-            .bind(leg.0)
-            .bind(amount)
-            .execute(&mut *tx)
-            .await?;
+    match store_leg_cost(&state.db, leg, call, amount).await {
+        Ok(true) => {
+            record_cost("telephony", "plivo", amount);
+            tracing::info!(%call, %leg, inr = amount, "staff leg cost stored");
+            super::billing::charge_call(&state.db, call).await;
+        }
+        // Stored before (Plivo sent the hang-up twice, or the retry job
+        // got there first): nothing to add.
+        Ok(false) => super::billing::charge_call(&state.db, call).await,
+        Err(e) => tracing::warn!(%call, error = %e, "could not store staff leg cost"),
+    }
+}
+
+/// Stores the customer leg's phone cost on its call: that cost plus every
+/// staff mobile leg's stored so far. The call's row is locked first, so a
+/// staff leg's cost arriving at the same moment is neither lost nor
+/// counted twice. Safe to repeat.
+pub async fn store_call_cost(
+    db: &sqlx::PgPool,
+    call: CallId,
+    amount: f64,
+    billed_secs: Option<i32>,
+    rate_per_min: Option<f64>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT 1 FROM calls WHERE id = $1 FOR UPDATE")
+        .bind(call.0)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE calls SET telephony_cost_inr = $2 + COALESCE((SELECT sum(telephony_cost_inr) FROM call_legs WHERE call_id = $1), 0), \
+         telephony_billed_secs = $3, telephony_rate_inr_per_min = $4 WHERE id = $1",
+    )
+    .bind(call.0)
+    .bind(amount)
+    .bind(billed_secs)
+    .bind(rate_per_min)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Stores a staff mobile leg's phone cost and adds it to its call's, once:
+/// `false` when the leg already had a cost (nothing is added again).
+pub async fn store_leg_cost(
+    db: &sqlx::PgPool,
+    leg: CallId,
+    call: CallId,
+    amount: f64,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    // Same lock, same order as `store_call_cost`.
+    sqlx::query("SELECT 1 FROM calls WHERE id = $1 FOR UPDATE")
+        .bind(call.0)
+        .execute(&mut *tx)
+        .await?;
+    let stored = sqlx::query(
+        "UPDATE call_legs SET telephony_cost_inr = $2 WHERE id = $1 AND call_id = $3 AND telephony_cost_inr IS NULL",
+    )
+    .bind(leg.0)
+    .bind(amount)
+    .bind(call.0)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if stored {
         sqlx::query("UPDATE calls SET telephony_cost_inr = COALESCE(telephony_cost_inr, 0) + $2 WHERE id = $1")
             .bind(call.0)
             .bind(amount)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await
     }
-    .await;
-    match result {
-        Ok(()) => {
-            record_cost("telephony", "plivo", amount);
-            tracing::info!(%call, %leg, inr = amount, "staff leg cost stored");
-            super::billing::charge_call(&state.db, call).await;
-        }
-        Err(e) => tracing::warn!(%call, error = %e, "could not store staff leg cost"),
-    }
+    tx.commit().await?;
+    Ok(stored)
+}
+
+/// Staff mobile legs that lasted but still have no phone cost, a few
+/// minutes to two days after they ended: (leg, call, Plivo call UUID).
+pub async fn legs_missing_cost(
+    db: &sqlx::PgPool,
+) -> Result<Vec<(uuid::Uuid, uuid::Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, call_id, plivo_call_uuid FROM call_legs \
+         WHERE telephony_cost_inr IS NULL AND COALESCE(duration_secs, 0) > 0 \
+           AND plivo_call_uuid IS NOT NULL \
+           AND ended_at BETWEEN now() - interval '2 days' AND now() - interval '3 minutes' \
+         ORDER BY ended_at DESC LIMIT 20",
+    )
+    .fetch_all(db)
+    .await
 }
 
 /// Plivo's charge for a finished call, in rupees: (amount, billed seconds,

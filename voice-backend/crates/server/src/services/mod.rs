@@ -16,6 +16,7 @@ pub mod lines;
 pub mod postcall;
 pub mod prompt_edit;
 pub mod queue;
+pub mod ratelimit;
 pub mod recordings;
 pub mod registry;
 pub mod spend;

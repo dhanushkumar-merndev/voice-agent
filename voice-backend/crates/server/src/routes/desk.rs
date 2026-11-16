@@ -32,6 +32,7 @@ use crate::{
         hold_sound::{self, HoldSound},
         ivr::{self, Action},
         queue,
+        ratelimit::Client,
         registry::{CallPlan, CallSlot, LegPlan},
         util::{check_call_hours, check_destination, is_e164},
     },
@@ -94,10 +95,13 @@ pub struct WsQuery {
 /// `GET /desk/ws?ticket=`: a staff screen. JSON messages both ways.
 pub async fn ws(
     State(state): State<AppState>,
+    client: Client,
     Query(q): Query<WsQuery>,
     upgrade: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    state.limits.refused(client.ip)?;
     let Some((user, tenant, name)) = state.desk.redeem(&q.ticket) else {
+        state.limits.wrong_key(client.ip);
         return Err(ApiError(AppError::new(
             ErrorCode::Unauthorized,
             "ticket expired or used; ask for a new one",
@@ -296,17 +300,22 @@ pub async fn live(State(state): State<AppState>, p: Principal) -> ApiResult<Json
         Option<String>,
         Option<String>,
     );
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT c.id, c.direction, c.to_number, c.lead_name, c.business_number, c.answered_at, g.name, \
-           (SELECT e->>'label' FROM jsonb_array_elements(COALESCE(c.ivr_path, '[]'::jsonb)) e \
-              WHERE e->>'digit' IS NOT NULL ORDER BY (e->>'at_ms')::int8 DESC LIMIT 1) \
-         FROM calls c LEFT JOIN agents g ON g.id = c.agent_id WHERE c.id = ANY($1) AND c.tenant_id = $2",
-    )
-    .bind(&ids)
-    .bind(p.tenant.0)
-    .fetch_all(&state.db)
-    .await
-    .map_err(AppError::from)?;
+    // The board is asked for every second: no live call, no query.
+    let rows: Vec<Row> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT c.id, c.direction, c.to_number, c.lead_name, c.business_number, c.answered_at, g.name, \
+               (SELECT e->>'label' FROM jsonb_array_elements(COALESCE(c.ivr_path, '[]'::jsonb)) e \
+                  WHERE e->>'digit' IS NOT NULL ORDER BY (e->>'at_ms')::int8 DESC LIMIT 1) \
+             FROM calls c LEFT JOIN agents g ON g.id = c.agent_id WHERE c.id = ANY($1) AND c.tenant_id = $2",
+        )
+        .bind(&ids)
+        .bind(p.tenant.0)
+        .fetch_all(&state.db)
+        .await
+        .map_err(AppError::from)?
+    };
     let mut calls: Vec<Value> = rows
         .into_iter()
         .filter_map(|r| {
@@ -370,7 +379,15 @@ fn voicemail() -> Action {
     Action::Voicemail { prompt: None }
 }
 
-async fn check_team(state: &AppState, tenant: TenantId, t: &TeamBody) -> Result<(), AppError> {
+/// Checks a team before it is saved. `platform`: the platform owner is
+/// saving it; `existing`: the team being replaced, if any.
+async fn check_team(
+    state: &AppState,
+    tenant: TenantId,
+    t: &TeamBody,
+    platform: bool,
+    existing: Option<Uuid>,
+) -> Result<(), AppError> {
     let n = t.name.trim().chars().count();
     if n == 0 || n > 100 {
         return Err(AppError::bad_request("`name` must be 1-100 characters"));
@@ -398,23 +415,29 @@ async fn check_team(state: &AppState, tenant: TenantId, t: &TeamBody) -> Result<
     if t.member_ids.len() > 200 {
         return Err(AppError::bad_request("a team has at most 200 members"));
     }
-    let found: (i64,) =
-        // People of this organisation, or the platform owner (who belongs to
-        // no organisation but may answer any organisation's calls).
-        sqlx::query_as(
-            "SELECT count(*) FROM users WHERE id = ANY($1) \
-             AND (tenant_id = $2 OR (tenant_id IS NULL AND role = 'super_admin'))",
-        )
-            .bind(&t.member_ids)
-            .bind(tenant.0)
-            .fetch_one(&state.db)
-            .await?;
+    // People of this organisation, or the platform owner (who belongs to
+    // no organisation but may answer any organisation's calls). Only the
+    // platform owner can put themselves in a team: an organisation must
+    // not be able to make their phone ring. One already in the team stays
+    // when the organisation edits it.
+    let found: (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM users u WHERE u.id = ANY($1) \
+         AND (u.tenant_id = $2 OR (u.tenant_id IS NULL AND u.role = 'super_admin' \
+              AND ($3 OR EXISTS (SELECT 1 FROM team_members m \
+                                 WHERE m.team_id = $4 AND m.user_id = u.id))))",
+    )
+    .bind(&t.member_ids)
+    .bind(tenant.0)
+    .bind(platform)
+    .bind(existing)
+    .fetch_one(&state.db)
+    .await?;
     let mut unique = t.member_ids.clone();
     unique.sort_unstable();
     unique.dedup();
     if found.0 as usize != unique.len() {
         return Err(AppError::bad_request(
-            "every member must be a person in this organisation (or the platform admin)",
+            "every member must be a person in this organisation",
         ));
     }
     Ok(())
@@ -509,7 +532,7 @@ pub async fn create_team(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let t: TeamBody = parse(&body)?;
-    check_team(&state, p.tenant, &t).await?;
+    check_team(&state, p.tenant, &t, p.is_platform(), None).await?;
     let id = Uuid::now_v7();
     save_team(&state, p.tenant, id, &t, true).await?;
     Ok((
@@ -526,7 +549,7 @@ pub async fn update_team(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let t: TeamBody = parse(&body)?;
-    check_team(&state, p.tenant, &t).await?;
+    check_team(&state, p.tenant, &t, p.is_platform(), Some(id)).await?;
     save_team(&state, p.tenant, id, &t, false).await?;
     Ok(Json(team_json(&state, p.tenant, id).await?))
 }

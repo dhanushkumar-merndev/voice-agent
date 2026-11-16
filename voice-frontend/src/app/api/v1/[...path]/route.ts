@@ -23,7 +23,7 @@ async function forward(request: NextRequest, ctx: RouteContext<"/api/v1/[...path
     return Response.json({ error: { code: "bad_request", message: "bad path" } }, { status: 400 });
   }
   const url = `${BACKEND_URL}/v1/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`;
-  const headers = new Headers(backendAuth(session));
+  const headers = new Headers(backendAuth(session, request));
   for (const h of ["content-type", "idempotency-key", "accept"]) {
     const v = request.headers.get(h);
     if (v) headers.set(h, v);

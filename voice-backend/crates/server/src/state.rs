@@ -71,6 +71,11 @@ pub struct AppState {
     /// provider money but are not charged to the organisation: spoken
     /// previews, AI prompt edits and manual call reviews.
     pub spend_limiter: Arc<OrgLimiter>,
+    /// Request limits per address, per sign-in or key, and per caller.
+    pub limits: Arc<crate::services::ratelimit::RateLimits>,
+    /// Dashboard statistics, kept for a few seconds per organisation,
+    /// range and kind of viewer.
+    pub stats_cache: moka::sync::Cache<(common::ids::TenantId, i64, bool), serde_json::Value>,
     /// Sign-in, API keys and organisation lookups.
     pub auth: SharedAuth,
     /// Appointment slots (`config/booking.toml`); `None` if it is invalid.

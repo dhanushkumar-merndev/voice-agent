@@ -10,7 +10,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-use crate::state::AppState;
+use crate::{services::ratelimit::Client, state::AppState};
 
 /// Per-dependency timeout for readiness checks.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -71,8 +71,13 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
     (status, Json(body)).into_response()
 }
 
-/// Prometheus scrape endpoint.
-pub async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
+/// Prometheus scrape endpoint. Only for requests straight from this
+/// machine (Prometheus runs beside the server): anything that came through
+/// a proxy or the tunnel is told there is no such page.
+pub async fn metrics(State(state): State<AppState>, client: Client) -> Response {
+    if !client.direct {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     (
         [(
             header::CONTENT_TYPE,
@@ -80,4 +85,5 @@ pub async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
         )],
         state.metrics.render(),
     )
+        .into_response()
 }

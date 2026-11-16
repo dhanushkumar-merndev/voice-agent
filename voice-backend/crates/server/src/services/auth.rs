@@ -330,6 +330,12 @@ impl AuthService {
         self.identities.invalidate(token_hash);
     }
 
+    /// Drops sign-in limiter buckets that are full again.
+    pub fn prune(&self) {
+        self.logins.retain_recent();
+        self.logins.shrink_to_fit();
+    }
+
     /// Forgets an organisation's cached status and features.
     pub fn forget_org(&self, tenant: TenantId) {
         self.orgs.invalidate(&tenant);
@@ -382,11 +388,14 @@ pub fn check_password(password: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Turns the request's credential into a [`Principal`].
+/// Turns the request's credential into a [`Principal`]. `ip` is where the
+/// request came from: an address that keeps sending unknown keys is
+/// refused for a while before the database is asked.
 pub async fn resolve(
     state: &AppState,
     credential: &str,
     org_header: Option<&str>,
+    ip: std::net::IpAddr,
 ) -> Result<Principal, AppError> {
     let unauthorized = || AppError::new(ErrorCode::Unauthorized, "missing or invalid credentials");
     if credential.is_empty() {
@@ -416,9 +425,13 @@ pub async fn resolve(
     let identity = match state.auth.identities.get(&hash) {
         Some(i) => i,
         None => {
-            let i = load_identity(&state.db, credential, &hash)
-                .await?
-                .ok_or_else(unauthorized)?;
+            // People already signed in (cached above) are not held up by
+            // someone else on their address sending wrong keys.
+            state.limits.refused(ip)?;
+            let Some(i) = load_identity(&state.db, credential, &hash).await? else {
+                state.limits.wrong_key(ip);
+                return Err(unauthorized());
+            };
             state.auth.identities.insert(hash.clone(), i.clone());
             i
         }
@@ -545,8 +558,13 @@ pub struct LoginRequest {
     pub device: Option<String>,
 }
 
-/// Checks a username and password and opens a session.
-pub async fn login(state: &AppState, req: LoginRequest) -> Result<Value, AppError> {
+/// Checks a username and password and opens a session. Attempts are
+/// limited per address (`ip`) and per username.
+pub async fn login(
+    state: &AppState,
+    req: LoginRequest,
+    ip: std::net::IpAddr,
+) -> Result<Value, AppError> {
     let username = req.username.trim().to_ascii_lowercase();
     let device = req.device.as_deref().unwrap_or("web");
     let ttl = match device {
@@ -560,6 +578,7 @@ pub async fn login(state: &AppState, req: LoginRequest) -> Result<Value, AppErro
             "wrong username or password",
         ));
     }
+    state.limits.login(ip)?;
     if state.auth.logins.check_key(&username).is_err() {
         return Err(AppError::new(
             ErrorCode::RateLimited,

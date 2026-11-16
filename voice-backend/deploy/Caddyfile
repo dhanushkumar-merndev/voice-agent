@@ -2,16 +2,26 @@
 # Started by docker-compose.prod.yml with API_DOMAIN and DASHBOARD_DOMAIN
 # from .env; point both names' DNS (A records) at the VPS first.
 {
-	# Email for Let's Encrypt expiry notices (optional).
-	email {$ACME_EMAIL:}
+	# Email for Let's Encrypt expiry notices (optional): docker-compose.prod.yml
+	# turns ACME_EMAIL into this line, or into nothing when it is not set
+	# (a bare `email` with no address stops Caddy from starting).
+	{$ACME_EMAIL_OPTION}
 }
 
 # Voice backend: Plivo webhooks and media streams, the API, MCP, the
 # staff app. WebSockets pass straight through.
 {$API_DOMAIN} {
-	# Keep /metrics private (Prometheus reads it on localhost).
+	# Keep /metrics private (Prometheus reads it on localhost). The server
+	# refuses it for proxied requests too.
 	@metrics path /metrics
 	respond @metrics 404
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		-Server
+	}
 
 	reverse_proxy 127.0.0.1:8080 {
 		flush_interval -1
@@ -21,5 +31,10 @@
 # Dashboard.
 {$DASHBOARD_DOMAIN} {
 	encode zstd gzip
+	# The dashboard adds its own no-framing and no-sniffing headers.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
 	reverse_proxy 127.0.0.1:3000
 }

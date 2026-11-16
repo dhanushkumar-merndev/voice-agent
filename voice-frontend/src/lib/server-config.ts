@@ -13,12 +13,24 @@ export async function requestSession(request: NextRequest): Promise<Session | nu
 }
 
 /**
- * Headers that act as the signed-in person on the backend: their token, and
- * for a platform owner the organisation they are looking at. The token never
- * reaches the browser.
+ * The visitor's address for the backend, which limits sign-ins and wrong
+ * keys per address. Without it every visitor would look like the dashboard
+ * server itself and share one allowance. The proxy in front of the
+ * dashboard (Caddy) appends the address it saw as the last entry of
+ * `X-Forwarded-For`; opened directly on this machine there is none.
  */
-export function backendAuth(session: Session): Record<string, string> {
-  const h: Record<string, string> = { authorization: `Bearer ${session.token}` };
+export function visitorAddress(request: NextRequest): Record<string, string> {
+  const last = request.headers.get("x-forwarded-for")?.split(",").pop()?.trim();
+  return last ? { "x-forwarded-for": last } : {};
+}
+
+/**
+ * Headers that act as the signed-in person on the backend: their token, for
+ * a platform owner the organisation they are looking at, and the visitor's
+ * address. The token never reaches the browser.
+ */
+export function backendAuth(session: Session, request: NextRequest): Record<string, string> {
+  const h: Record<string, string> = { authorization: `Bearer ${session.token}`, ...visitorAddress(request) };
   if (session.org) h["x-org-id"] = session.org;
   return h;
 }

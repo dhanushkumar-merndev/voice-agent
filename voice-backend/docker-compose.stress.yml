@@ -60,6 +60,9 @@ services:
       S3_REGION: ap-south-1
       S3_FORCE_PATH_STYLE: "true"
       CALLS_RATE_LIMIT_PER_MIN: "100000"
+      # The load tool is one client with one key: no per-key or platform cap.
+      API_RATE_LIMIT_PER_MIN: "0"
+      MAX_ACTIVE_CALLS: "0"
       # Roughly what Sarvam takes, so calls stay open as long as real ones.
       FAKE_STT_FINAL_MS: ${FAKE_STT_FINAL_MS:-300}
       FAKE_LLM_FIRST_TOKEN_MS: ${FAKE_LLM_FIRST_TOKEN_MS:-450}

@@ -21,7 +21,7 @@ export async function GET(request: NextRequest, ctx: RouteContext<"/api/recordin
   let signed: string | null = null;
   try {
     const res = await fetch(`${BACKEND_URL}/v1/calls/${id}`, {
-      headers: backendAuth(session),
+      headers: backendAuth(session, request),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });

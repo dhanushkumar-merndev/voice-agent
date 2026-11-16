@@ -101,6 +101,23 @@ Errors are returned as `{"error": {"code": "...", "message": "..."}}`. The `code
 - `bad_request`, `unauthorized`, `invalid_signature`, `not_found`, `conflict`, `payload_too_large`, `rate_limited`
 - `outside_call_hours`, `provider_not_configured`, `provider_error`, `unavailable`, `internal`
 
+### Limits
+
+Kept in memory on the one server; a refusal is `429 rate_limited` with a `Retry-After` header.
+
+| What | Limit |
+| --- | --- |
+| Sign-in | 10 a minute per address; 5 tries per username, then 1 a minute |
+| Wrong keys or tokens | 60 a minute per address, then that address is refused for a minute (people already signed in on it carry on) |
+| Requests per sign-in or API key | `API_RATE_LIMIT_PER_MIN` (900; a third may come in one burst; 0 = off) |
+| Placing calls | `CALLS_RATE_LIMIT_PER_MIN` (30) per organisation, and each organisation's own cap on calls at once |
+| Calls at once, whole platform | `MAX_ACTIVE_CALLS` (0 = off) |
+| Inbound calls | 10 a minute per caller per number, then busy (hidden numbers are not counted) |
+| Spoken previews, AI prompt edits, call reviews | 20 a minute per organisation |
+| Wrong current password | 5 tries, then 1 a minute |
+
+Addresses come from the last entry of `X-Forwarded-For` when the connection is from this machine or a private network (Caddy, the dashboard, the tunnel), otherwise from the connection itself. `/metrics` answers only requests that came through no proxy.
+
 ### MCP (AI assistants)
 
 `POST /mcp` speaks the Model Context Protocol, authenticated with an organisation key:

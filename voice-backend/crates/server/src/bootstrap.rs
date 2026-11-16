@@ -191,6 +191,9 @@ pub async fn build_state(
         assets.pricing.clone(),
     ));
     let per_minute = NonZeroU32::new(config.limits.calls_per_minute).unwrap_or(NonZeroU32::MIN);
+    let limits = Arc::new(crate::services::ratelimit::RateLimits::new(
+        config.limits.api_per_minute,
+    ));
     let pipeline = Arc::new(pipeline_settings(&config));
     let booking = match crate::services::booking::Booking::new(&assets.booking) {
         Ok(b) => Some(Arc::new(b)),
@@ -219,6 +222,11 @@ pub async fn build_state(
         spend_limiter: Arc::new(RateLimiter::keyed(Quota::per_minute(
             NonZeroU32::new(20).unwrap_or(NonZeroU32::MIN),
         ))),
+        limits,
+        stats_cache: moka::sync::Cache::builder()
+            .time_to_live(Duration::from_secs(15))
+            .max_capacity(10_000)
+            .build(),
         auth: Arc::new(crate::services::auth::AuthService::new()),
         booking,
         desk: Arc::default(),
@@ -243,6 +251,14 @@ pub fn spawn_housekeeping(state: &AppState) {
             if freed > 0 {
                 tracing::warn!(freed, "freed staff left busy by a call that is gone");
             }
+            // Limiter buckets that are full again are forgotten, so memory
+            // follows recent traffic.
+            s.limits.prune();
+            s.auth.prune();
+            s.call_limiter.retain_recent();
+            s.call_limiter.shrink_to_fit();
+            s.spend_limiter.retain_recent();
+            s.spend_limiter.shrink_to_fit();
             close_abandoned_calls(&s).await;
             crate::services::billing::charge_missed(&s).await;
             crate::services::billing::charge_rentals(&s).await;
@@ -341,6 +357,20 @@ async fn retry_telephony_costs(state: &AppState) {
         crate::services::postcall::fetch_telephony_cost(
             state.clone(),
             common::ids::CallId(id),
+            uuid,
+        )
+        .await;
+    }
+    // Staff mobile legs too: their call is not charged until each leg
+    // that lasted has its cost.
+    let legs = crate::services::postcall::legs_missing_cost(&state.db)
+        .await
+        .unwrap_or_default();
+    for (leg, call, uuid) in legs {
+        crate::services::postcall::fetch_leg_cost(
+            state.clone(),
+            common::ids::CallId(leg),
+            common::ids::CallId(call),
             uuid,
         )
         .await;

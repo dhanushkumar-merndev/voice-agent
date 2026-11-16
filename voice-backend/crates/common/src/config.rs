@@ -380,6 +380,13 @@ pub struct CallHoursConfig {
 pub struct LimitsConfig {
     /// `CALLS_RATE_LIMIT_PER_MIN`: `POST /v1/calls` requests per minute.
     pub calls_per_minute: u32,
+    /// `API_RATE_LIMIT_PER_MIN`: requests per minute for one sign-in or
+    /// API key (a third of it may come in one burst). 0 = no limit.
+    pub api_per_minute: u32,
+    /// `MAX_ACTIVE_CALLS`: calls in flight on the whole platform before new
+    /// ones are refused, so a full server keeps its live calls clear.
+    /// 0 = no cap.
+    pub max_active_calls: u32,
     /// `SHUTDOWN_GRACE_SECS`: how long active calls may run after SIGTERM.
     pub shutdown_grace_secs: u64,
     /// `CALL_ALLOWED_PREFIXES`: number prefixes the platform dials
@@ -560,6 +567,8 @@ impl Config {
             },
             limits: LimitsConfig {
                 calls_per_minute: env.parse_or("CALLS_RATE_LIMIT_PER_MIN", 30),
+                api_per_minute: env.parse_or("API_RATE_LIMIT_PER_MIN", 900),
+                max_active_calls: env.parse_or("MAX_ACTIVE_CALLS", 0),
                 shutdown_grace_secs: env.parse_or("SHUTDOWN_GRACE_SECS", 120),
                 allowed_prefixes: env
                     .string_or("CALL_ALLOWED_PREFIXES", "+91")

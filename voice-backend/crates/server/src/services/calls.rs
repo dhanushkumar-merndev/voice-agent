@@ -664,12 +664,25 @@ pub(crate) async fn prepare_ai(
 }
 
 /// Refuses a call when the organisation already has `max` calls in
-/// flight (0 = no cap of its own).
+/// flight (0 = no cap of its own), or the whole platform is at
+/// `MAX_ACTIVE_CALLS`: past what the server can carry, every live call
+/// would stutter, so new ones wait instead.
 pub(crate) fn check_concurrency(
     state: &AppState,
     tenant: TenantId,
     max: i32,
 ) -> Result<(), AppError> {
+    let platform_cap = usize::try_from(state.config.limits.max_active_calls).unwrap_or(0);
+    if platform_cap > 0 && state.calls.count_calls() >= platform_cap {
+        tracing::warn!(
+            cap = platform_cap,
+            "call refused: the platform is at MAX_ACTIVE_CALLS"
+        );
+        return Err(AppError::limited(
+            "the platform is handling as many calls as it can; try again in a minute",
+            60,
+        ));
+    }
     let Ok(max) = usize::try_from(max) else {
         return Ok(());
     };

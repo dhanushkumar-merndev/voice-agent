@@ -74,7 +74,9 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let shutdown = state.lifecycle.clone().drain_on_signal(grace);
-    axum::serve(listener, build_router(state))
+    // With the connection's address, for limits per address.
+    let app = build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
         .context("http server")?;

@@ -10,7 +10,11 @@ use axum::{
 };
 use common::{metric_names, AppError, ErrorCode};
 
-use crate::{error::ApiError, services::auth, state::AppState};
+use crate::{
+    error::ApiError,
+    services::{auth, ratelimit::Client},
+    state::AppState,
+};
 
 /// Header carrying an API key (root or organisation key).
 pub const API_KEY_HEADER: &str = "x-api-key";
@@ -39,7 +43,14 @@ pub async fn authenticate(
         .trim()
         .to_owned();
     let org = header(auth::ORG_HEADER).map(str::to_owned);
-    let principal = auth::resolve(&state, &credential, org.as_deref()).await?;
+    let client = Client::of(req.headers(), req.extensions());
+    let principal = auth::resolve(&state, &credential, org.as_deref(), client.ip).await?;
+    // One sign-in or key cannot take the server from everyone else.
+    match &principal.actor {
+        auth::Actor::Root => state.limits.request("root")?,
+        auth::Actor::User { session, .. } => state.limits.request(&session.to_string())?,
+        auth::Actor::ApiKey { id, .. } => state.limits.request(&id.to_string())?,
+    }
 
     let route = req
         .extensions()

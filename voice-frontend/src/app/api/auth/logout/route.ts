@@ -10,7 +10,7 @@ export async function POST(request: NextRequest) {
     // Best effort: the cookie goes either way.
     await fetch(`${BACKEND_URL}/v1/auth/logout`, {
       method: "POST",
-      headers: backendAuth(session),
+      headers: backendAuth(session, request),
       cache: "no-store",
       signal: AbortSignal.timeout(5_000),
     }).catch(() => undefined);

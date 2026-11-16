@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import { BACKEND_URL, requestSession, signInRequired } from "@/lib/server-config";
+import { BACKEND_URL, requestSession, signInRequired, visitorAddress } from "@/lib/server-config";
 import { SESSION_COOKIE, cookieOptions, encodeSession } from "@/lib/session";
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
   if (org) {
     // Check it exists (and the token still works) before switching.
     const res = await fetch(`${BACKEND_URL}/v1/me`, {
-      headers: { authorization: `Bearer ${session.token}`, "x-org-id": org },
+      headers: { authorization: `Bearer ${session.token}`, "x-org-id": org, ...visitorAddress(request) },
       cache: "no-store",
       signal: AbortSignal.timeout(10_000),
     }).catch(() => null);
