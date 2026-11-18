@@ -332,6 +332,13 @@ pub(crate) async fn prepare_ai(
             ));
         }
     }
+    // The agent's chosen voice comes with its model, for every organisation
+    // (the model the voice belongs to is not a free choice of model).
+    if let Some(a) = &agent {
+        if req.tts_model.is_none() && req.voice.is_some() && req.voice == a.voice {
+            req.tts_model = a.tts_model.clone();
+        }
+    }
     if let Some(link) = &req.crm {
         link.validate()?;
     }

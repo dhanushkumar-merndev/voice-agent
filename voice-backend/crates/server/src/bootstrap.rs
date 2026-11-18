@@ -203,7 +203,11 @@ pub async fn build_state(
         }
     };
 
+    let voices = Arc::new(crate::services::voice_sync::LiveCatalog::new(
+        assets.voice_catalog.clone(),
+    ));
     AppState {
+        voices,
         config: Arc::new(config),
         assets: Arc::new(assets),
         db,
@@ -238,6 +242,7 @@ pub async fn build_state(
 /// cached phrase audio and missing phone costs or recordings.
 pub fn spawn_housekeeping(state: &AppState) {
     crate::services::sysmon::spawn(state);
+    crate::services::voice_sync::spawn(state);
     let s = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));

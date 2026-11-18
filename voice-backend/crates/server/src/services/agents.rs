@@ -76,6 +76,8 @@ pub struct Agent {
     pub language: String,
     /// TTS speaker override.
     pub voice: Option<String>,
+    /// TTS model `voice` belongs to; `None` uses each language's own model.
+    pub tts_model: Option<String>,
     /// Lets the agent check and book appointments.
     pub booking: bool,
     /// Call length cap.
@@ -117,6 +119,10 @@ pub struct AgentInput {
     /// TTS speaker override.
     #[serde(default)]
     pub voice: Option<String>,
+    /// TTS model of `voice` (from the voice catalog). Left out with a
+    /// `voice`, it is looked up in the catalog.
+    #[serde(default)]
+    pub tts_model: Option<String>,
     /// Appointment booking on or off.
     #[serde(default)]
     pub booking: bool,
@@ -167,13 +173,26 @@ pub async fn validate(
         .voice
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty());
-    let language = input.language.as_deref().map(str::trim).unwrap_or("auto");
+    let language = input
+        .language
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("auto")
+        .to_owned();
+    let language = language.as_str();
     if !is_language(language) {
         return Err(AppError::bad_request(
             "`language` must be `auto` or a BCP-47 code like hi-IN",
         ));
     }
     input.language = Some(language.to_owned());
+    input.tts_model = check_voice(
+        &state.voices.get(),
+        &state.assets.pricing,
+        language,
+        input.voice.as_deref(),
+        input.tts_model.take(),
+    )?;
     if input
         .max_duration_secs
         .is_some_and(|d| !(10..=3600).contains(&d))
@@ -205,6 +224,63 @@ pub async fn validate(
         }
     }
     Ok(input)
+}
+
+/// Checks an agent's voice choice against the voice catalog and returns
+/// the TTS model to store: `None` without a voice (each language's own
+/// voice), else the given model or the catalog model that has the voice.
+pub fn check_voice(
+    catalog: &common::assets::VoiceCatalog,
+    pricing: &common::assets::Pricing,
+    language: &str,
+    voice: Option<&str>,
+    tts_model: Option<String>,
+) -> Result<Option<String>, AppError> {
+    let tts_model = tts_model
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty());
+    let Some(voice) = voice else {
+        if tts_model.is_some() {
+            return Err(AppError::bad_request(
+                "`tts_model` needs `voice` (speaker names differ between models)",
+            ));
+        }
+        return Ok(None);
+    };
+    let model = match tts_model {
+        Some(m) => m,
+        None => match catalog.model_of(voice) {
+            Some(m) => m.to_owned(),
+            None => {
+                return Err(AppError::bad_request(format!(
+                    "unknown `voice` `{voice}`; pick one from the voice list"
+                )))
+            }
+        },
+    };
+    if !pricing.tts.contains_key(&model) {
+        let mut known: Vec<&str> = pricing.tts.keys().map(String::as_str).collect();
+        known.sort_unstable();
+        return Err(AppError::bad_request(format!(
+            "unknown `tts_model` `{model}`; available: {}",
+            known.join(", ")
+        )));
+    }
+    // A model missing from the catalog is not checked further, so a voice
+    // Sarvam adds can be used before the catalog lists it.
+    if let Some(entry) = catalog.models.get(&model) {
+        let Some(langs) = entry.speaker_languages(voice) else {
+            return Err(AppError::bad_request(format!(
+                "`{voice}` is not a {model} voice"
+            )));
+        };
+        if language != "auto" && !langs.iter().any(|l| l == language) {
+            return Err(AppError::bad_request(format!(
+                "`{voice}` does not speak {language}; pick a voice for that language or a bulbul:v3 voice"
+            )));
+        }
+    }
+    Ok(Some(model))
 }
 
 /// Trims a field list and rejects what extraction could not use.

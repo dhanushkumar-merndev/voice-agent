@@ -84,4 +84,6 @@ pub struct AppState {
     pub desk: Arc<crate::services::desk::Desk>,
     /// Organisations' recorded lines.
     pub recordings: Arc<crate::services::recordings::Recordings>,
+    /// TTS voices offered in the voice picker (file + daily sync).
+    pub voices: Arc<crate::services::voice_sync::LiveCatalog>,
 }

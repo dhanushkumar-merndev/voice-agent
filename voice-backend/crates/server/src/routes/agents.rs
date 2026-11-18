@@ -78,8 +78,8 @@ pub async fn create_agent(
     let id = AgentId::new();
     let agent: Agent = sqlx::query_as(
         "INSERT INTO agents (id, tenant_id, name, description, prompt, greeting, kb_id, language, \
-           voice, booking, max_duration_secs, fields) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *",
+           voice, booking, max_duration_secs, fields, tts_model) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *",
     )
     .bind(id.0)
     .bind(p.tenant.0)
@@ -93,6 +93,7 @@ pub async fn create_agent(
     .bind(input.booking)
     .bind(input.max_duration_secs.map(|d| d as i32))
     .bind(sqlx::types::Json(&input.fields))
+    .bind(&input.tts_model)
     .fetch_one(&state.db)
     .await
     .map_err(AppError::from)?;
@@ -120,7 +121,7 @@ pub async fn update_agent(
     let agent: Option<Agent> = sqlx::query_as(
         "UPDATE agents SET name = $3, description = $4, prompt = $5, greeting = $6, kb_id = $7, \
            language = $8, voice = $9, booking = $10, max_duration_secs = $11, fields = $12, \
-           updated_at = now() \
+           tts_model = $13, updated_at = now() \
          WHERE id = $1 AND tenant_id = $2 RETURNING *",
     )
     .bind(id.0)
@@ -135,6 +136,7 @@ pub async fn update_agent(
     .bind(input.booking)
     .bind(input.max_duration_secs.map(|d| d as i32))
     .bind(sqlx::types::Json(&input.fields))
+    .bind(&input.tts_model)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::from)?;

@@ -410,6 +410,26 @@ pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value>
     llm_models.sort();
     let mut tts_models: Vec<&String> = a.pricing.tts.keys().collect();
     tts_models.sort();
+    // The voice picker: every model with a rate, newest first.
+    let catalog = state.voices.get();
+    let mut tts_catalog: Vec<Value> = catalog
+        .models
+        .iter()
+        .filter_map(|(name, m)| {
+            let rate = a.pricing.tts.get(name)?;
+            Some(json!({
+                "model": name,
+                "label": m.label,
+                "about": m.about,
+                "multilingual": m.multilingual,
+                "languages": m.languages,
+                "inr_per_1k_chars": rate.inr_per_1k_chars,
+                "voices": m.voices(),
+                "retired": m.retired,
+            }))
+        })
+        .collect();
+    tts_catalog.sort_by(|x, y| y["model"].as_str().cmp(&x["model"].as_str()));
     let hours = &cfg.call_hours;
     let hour = Utc::now().with_timezone(&hours.timezone).hour();
     Json(json!({
@@ -420,6 +440,8 @@ pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value>
         "default_llm_model": cfg.llm.model,
         "tts_models": tts_models,
         "default_tts_model": cfg.sarvam.tts_model,
+        "tts_catalog": tts_catalog,
+        "voice_samples": catalog.samples,
         "default_max_duration_secs": cfg.pipeline.default_max_duration_secs,
         "greeting_max_chars": 100,
         "call_hours": {

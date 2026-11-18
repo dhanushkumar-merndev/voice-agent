@@ -28,7 +28,7 @@ use crate::{
     middleware::{authenticate, track_http},
     routes::{
         admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, mcp, metrics, plivo,
-        recordings, stats, users,
+        recordings, stats, users, voices,
     },
     state::AppState,
 };
@@ -90,6 +90,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/numbers/{id}", put(ivr::update_number))
         .route("/v1/ivr-menus", get(ivr::list_menus).post(ivr::create_menu))
         .route("/v1/ivr-menus/preview", post(ivr::preview))
+        .route("/v1/voices/preview", post(voices::preview))
+        .route(
+            "/v1/admin/voices",
+            get(voices::sync_status).post(voices::sync_now),
+        )
         .route(
             "/v1/ivr-menus/{id}",
             get(ivr::get_menu)

@@ -7,9 +7,11 @@
 //!   is the fallback for languages without a file.
 //! - `config/voices.toml`: language → TTS model override and persona speaker.
 //! - `config/pricing.toml`: provider rates in ₹ for per-call cost tracking.
+//! - `config/tts_voices.toml` (optional): every TTS model and voice offered
+//!   in the agent voice picker, and the line each voice says on Play.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -62,6 +64,8 @@ pub struct Assets {
     pub voices: VoiceMap,
     /// Provider rates.
     pub pricing: Pricing,
+    /// Voices offered in the voice picker (`config/tts_voices.toml`).
+    pub voice_catalog: VoiceCatalog,
     /// Appointment rules (`config/booking.toml`, optional).
     pub booking: BookingRules,
 }
@@ -171,6 +175,12 @@ impl Assets {
             )));
         }
         let pricing: Pricing = parse_toml(&config_dir.join("pricing.toml"))?;
+        let catalog_path = config_dir.join("tts_voices.toml");
+        let voice_catalog: VoiceCatalog = if catalog_path.exists() {
+            parse_toml(&catalog_path)?
+        } else {
+            VoiceCatalog::default()
+        };
         let booking_path = config_dir.join("booking.toml");
         let booking: BookingRules = if booking_path.exists() {
             parse_toml(&booking_path)?
@@ -192,6 +202,7 @@ impl Assets {
             lines,
             voices,
             pricing,
+            voice_catalog,
             booking,
         })
     }
@@ -469,6 +480,112 @@ impl VoiceMap {
     }
 }
 
+/// Every TTS model and voice offered in the voice picker, from
+/// `config/tts_voices.toml`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceCatalog {
+    /// Models by name (`bulbul:v4-flash`).
+    #[serde(default)]
+    pub models: BTreeMap<String, CatalogModel>,
+    /// The line a voice says on Play, by language.
+    #[serde(default)]
+    pub samples: HashMap<String, String>,
+}
+
+/// One TTS model in the catalog.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    /// Name shown in the picker.
+    pub label: String,
+    /// One line on what the model is good for.
+    #[serde(default)]
+    pub about: String,
+    /// Every voice speaks every language in `languages`. Otherwise a voice
+    /// speaks the language in its name (`<name>_<lang>_<style>`).
+    #[serde(default)]
+    pub multilingual: bool,
+    /// Languages the model supports (BCP-47).
+    pub languages: Vec<String>,
+    /// Speaker IDs, as sent to the provider.
+    pub speakers: Vec<String>,
+    /// Speakers in this file that the provider's latest list no longer
+    /// has (filled by the voice sync, never read from the file).
+    #[serde(skip)]
+    pub retired: Vec<String>,
+}
+
+/// A voice as shown in the picker.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CatalogVoice {
+    /// Speaker ID sent to the provider.
+    pub id: String,
+    /// Display name (`Simran`).
+    pub name: String,
+    /// Speaking style (`conversation`), empty for multilingual voices.
+    pub style: String,
+    /// Languages this voice speaks.
+    pub languages: Vec<String>,
+}
+
+impl CatalogModel {
+    /// Languages `speaker` is made for: all of the model's for a
+    /// multilingual model, else the one in its name (`enhi` = Hindi and
+    /// English). `None` when the model has no such speaker.
+    pub fn speaker_languages(&self, speaker: &str) -> Option<Vec<String>> {
+        if !self.speakers.iter().any(|s| s == speaker) {
+            return None;
+        }
+        if self.multilingual {
+            return Some(self.languages.clone());
+        }
+        let code = speaker.split('_').nth(1).unwrap_or("");
+        Some(match code {
+            "enhi" => vec!["hi-IN".to_owned(), "en-IN".to_owned()],
+            "" => self.languages.clone(),
+            c => vec![format!("{c}-IN")],
+        })
+    }
+
+    /// Every voice, for the picker.
+    pub fn voices(&self) -> Vec<CatalogVoice> {
+        self.speakers
+            .iter()
+            .map(|id| {
+                let mut parts = id.split('_');
+                let first = parts.next().unwrap_or(id);
+                let name = first
+                    .chars()
+                    .enumerate()
+                    .map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c })
+                    .collect();
+                let style = if self.multilingual {
+                    String::new()
+                } else {
+                    parts.skip(1).collect::<Vec<_>>().join(" ")
+                };
+                CatalogVoice {
+                    id: id.clone(),
+                    name,
+                    style,
+                    languages: self.speaker_languages(id).unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+}
+
+impl VoiceCatalog {
+    /// The first model (by name) that has `speaker`.
+    pub fn model_of(&self, speaker: &str) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|(_, m)| m.speakers.iter().any(|s| s == speaker))
+            .map(|(name, _)| name.as_str())
+    }
+}
+
 /// Provider rates from `pricing.toml`, in ₹ excluding GST.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -624,6 +741,51 @@ mod tests {
     fn repo_assets() -> Assets {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         Assets::load(&root.join("prompts"), &root.join("config")).unwrap()
+    }
+
+    #[test]
+    fn voice_catalog_languages() {
+        let assets = repo_assets();
+        let cat = &assets.voice_catalog;
+        let v4 = &cat.models["bulbul:v4-flash"];
+        let v3 = &cat.models["bulbul:v3"];
+        assert_eq!(
+            v4.speaker_languages("aparna_hi_customer"),
+            Some(vec!["hi-IN".to_owned()])
+        );
+        assert_eq!(
+            v4.speaker_languages("sunny_enhi_customer"),
+            Some(vec!["hi-IN".to_owned(), "en-IN".to_owned()])
+        );
+        assert_eq!(v4.speaker_languages("priya"), None);
+        assert_eq!(v3.speaker_languages("priya").map(|l| l.len()), Some(11));
+        assert_eq!(cat.model_of("priya"), Some("bulbul:v3"));
+        assert_eq!(cat.model_of("zarina_en_conversation"), Some("bulbul:v4-flash"));
+        assert_eq!(cat.model_of("nobody"), None);
+        let simran = v4
+            .voices()
+            .into_iter()
+            .find(|v| v.id == "simran_en_edtech_bot")
+            .unwrap();
+        assert_eq!(simran.name, "Simran");
+        assert_eq!(simran.style, "edtech bot");
+        // Every voices.toml speaker is in the catalog under its model, and
+        // every catalog model has a rate and every language a sample line.
+        for (lang, entry) in &assets.voices.languages {
+            let model = entry.model.as_deref().unwrap_or("bulbul:v4-flash");
+            let langs = cat.models[model].speaker_languages(&entry.speaker);
+            assert!(
+                langs.is_some_and(|l| l.contains(lang)),
+                "{lang}: {} not in {model}",
+                entry.speaker
+            );
+        }
+        for (name, m) in &cat.models {
+            assert!(assets.pricing.tts.contains_key(name), "{name} has no rate");
+            for l in &m.languages {
+                assert!(cat.samples.contains_key(l), "no sample line for {l}");
+            }
+        }
     }
 
     #[test]

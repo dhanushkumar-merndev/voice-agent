@@ -47,6 +47,7 @@ services:
     environment:
       APP_ENV: local
       PROVIDER_MODE: fake
+      VOICE_SYNC: "false"
       API_KEY: stress-test-key
       LOG_FORMAT: json
       RUST_LOG: info,ort=warn

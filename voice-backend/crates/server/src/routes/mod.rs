@@ -15,3 +15,4 @@ pub mod plivo;
 pub mod recordings;
 pub mod stats;
 pub mod users;
+pub mod voices;

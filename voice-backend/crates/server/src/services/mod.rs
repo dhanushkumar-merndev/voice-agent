@@ -23,3 +23,4 @@ pub mod spend;
 pub mod sysmon;
 pub mod training;
 pub mod util;
+pub mod voice_sync;
