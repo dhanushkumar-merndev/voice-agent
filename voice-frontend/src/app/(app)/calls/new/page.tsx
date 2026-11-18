@@ -73,6 +73,9 @@ function NewCallForm() {
       router.push(`/calls/${res.call_id}`);
     } catch (err) {
       toast.error("Call not placed", { description: errorMessage(err) });
+    } finally {
+      // Visited pages are kept alive (cacheComponents): without this, coming
+      // Back after the call would still show "Placing call…".
       setBusy(false);
     }
   }
