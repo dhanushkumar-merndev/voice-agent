@@ -13,6 +13,8 @@ pub enum SpendKind {
     TtsCache,
     /// "Edit with AI" on an agent prompt.
     PromptEdit,
+    /// Website import pages rewritten by the AI.
+    KbOptimise,
 }
 
 impl SpendKind {
@@ -20,6 +22,7 @@ impl SpendKind {
         match self {
             Self::TtsCache => "tts_cache",
             Self::PromptEdit => "prompt_edit",
+            Self::KbOptimise => "kb_optimise",
         }
     }
 }

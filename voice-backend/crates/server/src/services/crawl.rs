@@ -38,6 +38,7 @@ use serde_json::json;
 
 use super::{
     kb_docs::{self, NewDocument},
+    kb_optimise,
     util::sha256_hex,
     webpage::{self, Contacts, LinkKind, Page},
 };
@@ -608,6 +609,9 @@ async fn report(state: &AppState, job: &Job, fields: serde_json::Value) -> bool 
            pages_found = COALESCE(($2->>'pages_found')::int, pages_found), \
            pages_saved = COALESCE(($2->>'pages_saved')::int, pages_saved), \
            pages_skipped = COALESCE(($2->>'pages_skipped')::int, pages_skipped), \
+           pages_optimised = COALESCE(($2->>'pages_optimised')::int, pages_optimised), \
+           ai_cost_inr = COALESCE(($2->>'ai_cost_inr')::float8, ai_cost_inr), \
+           ai_notes = COALESCE($2->'ai_notes', ai_notes), \
            skipped = COALESCE($2->'skipped', skipped), \
            error = COALESCE($2->>'error', error), \
            finished_at = CASE WHEN $2->>'status' IN ('done', 'failed') THEN now() ELSE finished_at END, \
@@ -657,9 +661,9 @@ pub async fn run(state: AppState, job: Job) {
     .await;
     let read = collected.pages.len() + collected.pdfs.len();
     let contacts = site_contacts(&collected);
-    let first_page = collected.pages.first().map(|(u, _)| u.clone());
+    let first_site = collected.pages.first().map(|(u, _)| u.clone());
     let (mut prepared, skipped) = prepare(collected);
-    if let Some(site) = first_page {
+    if let Some(site) = first_site.clone() {
         // Fake providers mean an offline test: no outside lookups.
         let mut places = Vec::new();
         for pin in &contacts.maps {
@@ -681,7 +685,108 @@ pub async fn run(state: AppState, job: Job) {
     if !report(
         &state,
         &job,
-        json!({ "status": "saving", "pages_found": read, "pages_skipped": skipped.len(), "skipped": kept }),
+        json!({ "status": "optimising", "pages_found": read, "pages_skipped": skipped.len(), "skipped": kept }),
+    )
+    .await
+    {
+        return;
+    }
+
+    // The AI rewrites each page into a clean note, 3 at a time; a rewrite
+    // that loses or invents a fact is dropped and the page kept as read.
+    let site_name = first_site
+        .as_ref()
+        .map(webpage::site_of)
+        .unwrap_or_default();
+    let mut optimised = 0usize;
+    let mut ai_cost = 0.0f64;
+    let mut ai_notes: Vec<serde_json::Value> = Vec::new();
+    let rewrites: Vec<kb_optimise::Rewrite> = {
+        use futures_util::stream::{self, StreamExt};
+        // Owned inputs: the task is spawned, so nothing may borrow `prepared`.
+        let inputs: Vec<(bool, String)> = prepared
+            .iter()
+            .map(|p| {
+                (
+                    p.content_type == "text/markdown" && p.filename != "contact-and-location.md",
+                    String::from_utf8_lossy(&p.data).into_owned(),
+                )
+            })
+            .collect();
+        let tenant = job.tenant;
+        let results = stream::iter(inputs.into_iter().map(|(rewrite, text)| {
+            let state = state.clone();
+            async move {
+                if rewrite {
+                    kb_optimise::page(&state, tenant, &text).await
+                } else {
+                    kb_optimise::Rewrite {
+                        text: None,
+                        note: None,
+                        cost_inr: 0.0,
+                    }
+                }
+            }
+        }))
+        .buffered(3);
+        futures_util::pin_mut!(results);
+        let mut all = Vec::new();
+        while let Some(r) = results.next().await {
+            if r.text.is_some() {
+                optimised += 1;
+            }
+            all.push(r);
+            // Also the heartbeat: a long site must not look stopped.
+            if !report(&state, &job, json!({ "pages_optimised": optimised })).await {
+                return;
+            }
+        }
+        all
+    };
+    for (page, r) in prepared.iter_mut().zip(rewrites) {
+        ai_cost += r.cost_inr;
+        if let Some(text) = r.text {
+            page.data = text.into_bytes();
+        } else if let Some(note) = r.note {
+            if ai_notes.len() < MAX_SKIPPED_KEPT {
+                ai_notes.push(json!({ "url": page.url.to_string(), "reason": note }));
+            }
+        }
+    }
+    // One overview of the whole business, from the final notes.
+    let notes: Vec<String> = prepared
+        .iter()
+        .filter(|p| p.content_type == "text/markdown")
+        .map(|p| String::from_utf8_lossy(&p.data).into_owned())
+        .collect();
+    if let Some(site) = &first_site {
+        match kb_optimise::overview(&state, job.tenant, &site_name, &notes).await {
+            Ok((text, cost)) => {
+                ai_cost += cost;
+                let mut url = site.clone();
+                url.set_path("/");
+                url.set_query(None);
+                url.set_fragment(Some("overview"));
+                prepared.insert(
+                    0,
+                    Prepared {
+                        url,
+                        filename: "business-overview.md".to_owned(),
+                        content_type: "text/markdown",
+                        data: text.into_bytes(),
+                    },
+                );
+            }
+            Err((why, cost)) => {
+                ai_cost += cost;
+                ai_notes.push(json!({ "url": site.to_string(), "reason": format!("no business overview: {why}") }));
+            }
+        }
+    }
+    if !report(
+        &state,
+        &job,
+        json!({ "status": "saving", "pages_optimised": optimised, "ai_cost_inr": ai_cost, "ai_notes": ai_notes }),
     )
     .await
     {
@@ -691,43 +796,10 @@ pub async fn run(state: AppState, job: Job) {
     let mut saved = 0usize;
     let mut failed = 0usize;
     for page in prepared {
-        let url = page.url.to_string();
-        let stored = kb_docs::store(
-            &state,
-            job.tenant,
-            job.kb,
-            NewDocument {
-                filename: &page.filename,
-                content_type: Some(page.content_type),
-                data: page.data.clone(),
-                source_url: Some(&url),
-            },
-        )
-        .await;
-        match stored {
-            Ok(doc) => {
-                // One at a time: embedding is CPU work shared with live calls.
-                match state
-                    .kb
-                    .ingest(job.tenant, job.kb, doc, &page.filename, page.data)
-                    .await
-                {
-                    Ok(_) => {
-                        saved += 1;
-                        // The new copy is ready: only now does the old one go.
-                        if let Err(e) =
-                            kb_docs::remove_by_source(&state, job.kb, &url, Some(doc)).await
-                        {
-                            tracing::warn!(error = %e, %url, "could not remove the older copy of a page");
-                        }
-                    }
-                    Err(_) => failed += 1,
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, %url, "could not store an imported page");
-                failed += 1;
-            }
+        if save(&state, &job, page).await {
+            saved += 1;
+        } else {
+            failed += 1;
         }
         if !report(&state, &job, json!({ "pages_saved": saved })).await {
             return;
@@ -749,7 +821,45 @@ pub async fn run(state: AppState, job: Job) {
         json!({ "status": "done", "pages_saved": saved })
     };
     report(&state, &job, done).await;
-    tracing::info!(crawl = %job.id, kb = %job.kb, read, saved, failed, "website import finished");
+    tracing::info!(crawl = %job.id, kb = %job.kb, read, saved, failed, optimised, ai_cost, "website import finished");
+}
+
+/// Stores and embeds one page, then removes its older copy. `false` when
+/// it could not be added (the older copy then stays).
+async fn save(state: &AppState, job: &Job, page: Prepared) -> bool {
+    let url = page.url.to_string();
+    let stored = kb_docs::store(
+        state,
+        job.tenant,
+        job.kb,
+        NewDocument {
+            filename: &page.filename,
+            content_type: Some(page.content_type),
+            data: page.data.clone(),
+            source_url: Some(&url),
+        },
+    )
+    .await;
+    let doc = match stored {
+        Ok(doc) => doc,
+        Err(e) => {
+            tracing::warn!(error = %e, %url, "could not store an imported page");
+            return false;
+        }
+    };
+    // One at a time: embedding is CPU work shared with live calls.
+    if state
+        .kb
+        .ingest(job.tenant, job.kb, doc, &page.filename, page.data)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    if let Err(e) = kb_docs::remove_by_source(state, job.kb, &url, Some(doc)).await {
+        tracing::warn!(error = %e, %url, "could not remove the older copy of a page");
+    }
+    true
 }
 
 /// Crawls marked running without progress for 5 minutes belong to a
@@ -757,7 +867,7 @@ pub async fn run(state: AppState, job: Job) {
 pub async fn fail_interrupted(state: &AppState) {
     if let Err(e) = sqlx::query(
         "UPDATE kb_crawls SET status = 'failed', error = 'the server restarted during the import; start it again', \
-           finished_at = now() WHERE status IN ('crawling', 'saving') AND updated_at < now() - interval '5 minutes'",
+           finished_at = now() WHERE status IN ('crawling', 'optimising', 'saving') AND updated_at < now() - interval '5 minutes'",
     )
     .execute(&state.db)
     .await

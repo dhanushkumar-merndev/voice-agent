@@ -464,7 +464,7 @@ pub async fn start_crawl(
         )));
     }
     let running: Option<(uuid::Uuid,)> = sqlx::query_as(
-        "SELECT id FROM kb_crawls WHERE kb_id = $1 AND status IN ('crawling', 'saving') LIMIT 1",
+        "SELECT id FROM kb_crawls WHERE kb_id = $1 AND status IN ('crawling', 'optimising', 'saving') LIMIT 1",
     )
     .bind(kb.0)
     .fetch_optional(&state.db)
@@ -523,9 +523,13 @@ pub async fn list_crawls(
         Option<String>,
         DateTime<Utc>,
         Option<DateTime<Utc>>,
+        i32,
+        f64,
+        Value,
     )> = sqlx::query_as(
         "SELECT id, url, max_pages, status, pages_found, pages_saved, pages_skipped, skipped, error, \
-           created_at, finished_at FROM kb_crawls WHERE kb_id = $1 ORDER BY created_at DESC LIMIT 10",
+           created_at, finished_at, pages_optimised, ai_cost_inr, ai_notes FROM kb_crawls \
+           WHERE kb_id = $1 ORDER BY created_at DESC LIMIT 10",
     )
     .bind(kb.0)
     .fetch_all(&state.db)
@@ -536,6 +540,7 @@ pub async fn list_crawls(
             "id": r.0, "url": r.1, "max_pages": r.2, "status": r.3, "pages_found": r.4,
             "pages_saved": r.5, "pages_skipped": r.6, "skipped": r.7, "error": r.8,
             "created_at": r.9, "finished_at": r.10,
+            "pages_optimised": r.11, "ai_cost_inr": r.12, "ai_notes": r.13,
         })).collect::<Vec<_>>(),
     })))
 }

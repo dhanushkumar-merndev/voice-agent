@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { CheckCircle2Icon, ChevronDownIcon, GlobeIcon, Loader2Icon, XCircleIcon } from "lucide-react";
+import { CheckCircle2Icon, ChevronDownIcon, GlobeIcon, Loader2Icon, SparklesIcon, XCircleIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -71,6 +71,13 @@ export function CrawlFields({
           onChange={(e) => onPages(Math.max(1, Math.min(MAX_PAGES, Number(e.target.value) || 1)))}
         />
       </div>
+      <p className="flex gap-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+        <SparklesIcon className="mt-0.5 size-3.5 shrink-0" />
+        <span>
+          Each page is cleaned up by AI into short notes the agent can answer from, and a business overview is written. A page is kept as read if the AI would
+          lose a price, phone number or email. About ₹1–2 for 10 pages.
+        </span>
+      </p>
     </>
   );
 }
@@ -117,7 +124,7 @@ export function CrawlDialog({ kbId, open, onOpenChange, onStarted }: { kbId: str
   );
 }
 
-const running = (c?: KbCrawl) => c?.status === "crawling" || c?.status === "saving";
+const running = (c?: KbCrawl) => c?.status === "crawling" || c?.status === "optimising" || c?.status === "saving";
 
 /**
  * The latest website import of a knowledge base, polled every 2 s while it
@@ -137,6 +144,7 @@ export function CrawlProgress({ kbId, restart, onProgress }: { kbId: string; res
   const c = crawls.data?.crawls[0];
   const seen = useRef("");
   const key = c ? `${c.id}:${c.status}:${c.pages_saved}` : "";
+  const [showNotes, setShowNotes] = useState(false);
   const notify = useRef(onProgress);
   useEffect(() => {
     notify.current = onProgress;
@@ -171,6 +179,7 @@ export function CrawlProgress({ kbId, restart, onProgress }: { kbId: string; res
           <div className="grid min-w-0 flex-1 gap-0.5">
             <p className="font-medium">
               {c.status === "crawling" && `Reading ${site}…`}
+              {c.status === "optimising" && `Optimising pages with AI… ${c.pages_optimised} done`}
               {saving && `Adding pages from ${site}…`}
               {c.status === "done" && `Imported ${c.pages_saved} page${c.pages_saved === 1 ? "" : "s"} from ${site}`}
               {c.status === "failed" && `Import from ${site} failed`}
@@ -179,6 +188,14 @@ export function CrawlProgress({ kbId, restart, onProgress }: { kbId: string; res
               {c.pages_found} read · {c.pages_saved} added · {c.pages_skipped} skipped
               {c.finished_at ? ` · ${relative(c.finished_at)}` : ""}
             </p>
+            {(c.status === "saving" || c.status === "done") && (
+              <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <SparklesIcon className="size-3.5" />
+                {c.pages_optimised > 0
+                  ? `${c.pages_optimised} page${c.pages_optimised === 1 ? "" : "s"} cleaned up by AI, with a business overview · ₹${c.ai_cost_inr.toFixed(2)}`
+                  : "Pages kept as read (the AI could not improve them)"}
+              </p>
+            )}
             {c.error && <p className={cn("text-sm", c.status === "failed" ? "text-destructive" : "text-amber-600")}>{c.error}</p>}
           </div>
           <a href={c.url} target="_blank" rel="noreferrer noopener" className="shrink-0 text-muted-foreground hover:text-foreground" title={c.url} aria-label={`Open ${site}`}>
@@ -186,6 +203,24 @@ export function CrawlProgress({ kbId, restart, onProgress }: { kbId: string; res
           </a>
         </div>
         {saving && <Progress value={(c.pages_saved / total) * 100} />}
+        {c.ai_notes.length > 0 && !running(c) && (
+          <div className="grid gap-2">
+            <Button variant="ghost" size="sm" className="w-fit gap-1 px-2 text-muted-foreground" onClick={() => setShowNotes((s) => !s)}>
+              <ChevronDownIcon className={cn("size-4 transition-transform", showNotes && "rotate-180")} />
+              {showNotes ? "Hide" : "Show"} pages kept as read ({c.ai_notes.length})
+            </Button>
+            {showNotes && (
+              <ul className="grid max-h-64 gap-1 overflow-y-auto text-sm">
+                {c.ai_notes.map((s) => (
+                  <li key={s.url + s.reason} className="grid gap-0.5 rounded-md border px-3 py-2 sm:grid-cols-[1fr_auto] sm:gap-3">
+                    <span className="truncate">{s.url.replace(/^https?:\/\/(www\.)?/, "")}</span>
+                    <span className="text-muted-foreground">{s.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         {c.skipped.length > 0 && !running(c) && (
           <div className="grid gap-2">
             <Button variant="ghost" size="sm" className="w-fit gap-1 px-2 text-muted-foreground" onClick={() => setShowSkipped((s) => !s)}>

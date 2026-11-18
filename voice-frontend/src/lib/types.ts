@@ -392,7 +392,7 @@ export interface KbCrawl {
   id: string;
   url: string;
   max_pages: number;
-  status: "crawling" | "saving" | "done" | "failed";
+  status: "crawling" | "optimising" | "saving" | "done" | "failed";
   pages_found: number;
   pages_saved: number;
   pages_skipped: number;
@@ -400,6 +400,12 @@ export interface KbCrawl {
   error: string | null;
   created_at: string;
   finished_at: string | null;
+  /** Pages the AI rewrote into clean notes. */
+  pages_optimised: number;
+  /** What the AI cost (₹, before GST). */
+  ai_cost_inr: number;
+  /** Pages kept as read, and why. */
+  ai_notes: { url: string; reason: string }[];
 }
 
 export interface KbDocumentDetail extends Omit<KbDocument, "chunks"> {

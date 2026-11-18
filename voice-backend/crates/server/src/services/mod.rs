@@ -16,6 +16,7 @@ pub mod idempotency;
 pub mod inbound;
 pub mod ivr;
 pub mod kb_docs;
+pub mod kb_optimise;
 pub mod lines;
 pub mod phone;
 pub mod postcall;
