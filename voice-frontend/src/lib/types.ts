@@ -352,6 +352,8 @@ export interface Agent {
   knowledge_base_id: string | null;
   language: string;
   voice: string | null;
+  /** TTS model of `voice`; null = each language's own voice. */
+  tts_model: string | null;
   booking: boolean;
   max_duration_secs: number | null;
   fields: LeadField[];
@@ -402,6 +404,27 @@ export interface SearchHit {
   seq?: number;
 }
 
+export interface TtsVoice {
+  id: string;
+  name: string;
+  /** Speaking style ("conversation"); empty for voices that speak every language. */
+  style: string;
+  languages: string[];
+}
+
+export interface TtsModel {
+  model: string;
+  label: string;
+  about: string;
+  /** Every voice speaks every language of the model. */
+  multilingual: boolean;
+  languages: string[];
+  inr_per_1k_chars: number;
+  voices: TtsVoice[];
+  /** Voices Sarvam no longer lists (still usable by agents that have them). */
+  retired: string[];
+}
+
 export interface Options {
   personas: { name: string; description: string; prompt: string }[];
   languages: { code: string; speaker: string; model: string; agent_name: string | null }[];
@@ -410,6 +433,10 @@ export interface Options {
   default_llm_model: string;
   tts_models: string[];
   default_tts_model: string;
+  /** The voice picker: models (newest first) with their voices. */
+  tts_catalog: TtsModel[];
+  /** The line a voice says on Play, by language. */
+  voice_samples: Record<string, string>;
   default_max_duration_secs: number;
   greeting_max_chars: number;
   call_hours: { enforced: boolean; start_hour: number; end_hour: number; timezone: string; open_now: boolean };

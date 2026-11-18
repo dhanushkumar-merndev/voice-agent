@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { VoicePicker } from "@/components/voice-picker";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { humanize, languageName, toKey } from "@/lib/format";
@@ -41,6 +42,8 @@ interface Draft {
   greeting: string;
   knowledge_base_id: string;
   language: string;
+  voice: string | null;
+  tts_model: string | null;
   booking: boolean;
   max_duration_secs: string;
   fields: (LeadField & { optionsText: string; keyEdited: boolean })[];
@@ -54,6 +57,8 @@ function toDraft(a?: Agent): Draft {
     greeting: a?.greeting ?? "",
     knowledge_base_id: a?.knowledge_base_id ?? NONE,
     language: a?.language ?? "auto",
+    voice: a?.voice ?? null,
+    tts_model: a?.tts_model ?? null,
     booking: a?.booking ?? false,
     max_duration_secs: a?.max_duration_secs ? String(a.max_duration_secs) : "",
     fields: (a?.fields ?? []).map((f) => ({ ...f, optionsText: (f.options ?? []).join(", "), keyEdited: true })),
@@ -119,6 +124,18 @@ export function AgentForm({ agent }: { agent?: Agent }) {
       return { ...x, fields: f };
     });
 
+  // A voice made for one language cannot follow a switch to another.
+  function changeLanguage(lang: string) {
+    const model = options.data?.tts_catalog?.find((m) => m.model === d.tts_model);
+    const voice = d.voice ? model?.voices.find((v) => v.id === d.voice) : undefined;
+    if (voice && lang !== "auto" && !voice.languages.includes(lang)) {
+      setD((x) => ({ ...x, language: lang, voice: null, tts_model: null }));
+      toast.info(`${voice.name} does not speak ${languageName(lang)}`, { description: "The voice is back to Default; choose another one if you like." });
+    } else {
+      set("language", lang);
+    }
+  }
+
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -129,6 +146,8 @@ export function AgentForm({ agent }: { agent?: Agent }) {
       greeting: d.greeting.trim() || null,
       knowledge_base_id: d.knowledge_base_id === NONE ? null : d.knowledge_base_id,
       language: d.language,
+      voice: d.voice,
+      tts_model: d.voice ? d.tts_model : null,
       booking: d.booking,
       max_duration_secs: d.max_duration_secs ? Number(d.max_duration_secs) : null,
       fields: d.fields.map((f) => ({
@@ -381,7 +400,7 @@ export function AgentForm({ agent }: { agent?: Agent }) {
           </div>
           <div className="grid gap-2">
             <Label>Language</Label>
-            <Select value={d.language} onValueChange={(v) => set("language", v)}>
+            <Select value={d.language} onValueChange={changeLanguage}>
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
@@ -395,6 +414,17 @@ export function AgentForm({ agent }: { agent?: Agent }) {
               </SelectContent>
             </Select>
           </div>
+          {o && (
+            <div className="md:col-span-2">
+              <VoicePicker
+                options={o}
+                language={d.language}
+                greeting={d.greeting}
+                value={{ voice: d.voice, model: d.tts_model }}
+                onChange={(v) => setD((x) => ({ ...x, voice: v.voice, tts_model: v.model }))}
+              />
+            </div>
+          )}
           <div className="grid gap-2">
             <Label htmlFor="max">Max call length (seconds)</Label>
             <Input

@@ -38,7 +38,7 @@ const FIELD_TYPES = ["text", "number", "date", "boolean", "choice"] as const;
 const KNOWLEDGE_TYPES: Record<string, string> = { md: "text/markdown", txt: "text/plain", pdf: "application/pdf" };
 const AGENT_KEYS = ["name", "description", "prompt", "greeting", "language", "booking", "max_duration_secs", "fields"];
 /** Keys an export from another install may carry; dropped on import. */
-const DROPPED_KEYS = ["pack_version", "id", "knowledge_base_id", "voice", "created_at", "updated_at"];
+const DROPPED_KEYS = ["pack_version", "id", "knowledge_base_id", "voice", "tts_model", "created_at", "updated_at"];
 const FIELD_KEYS = ["key", "label", "description", "type", "options", "required"];
 
 /**
