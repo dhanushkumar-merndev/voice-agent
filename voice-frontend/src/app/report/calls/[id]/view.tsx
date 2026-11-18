@@ -12,6 +12,7 @@ import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { duration, endReasonText, humanize, languageName, rupees } from "@/lib/format";
 import type { CallDetail, LeadField, Me } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 const TZ = "Asia/Kolkata";
 
@@ -120,6 +121,25 @@ export function LeadReport({ id }: { id: string }) {
   const [showAudio, setShowAudio] = useState(true);
   const [audio, setAudio] = useState<{ url: string; expires_at: string } | { error: string } | null>(null);
   const asked = useRef(false);
+  const [onePage, setOnePage] = useState(true);
+  const article = useRef<HTMLElement>(null);
+  const pageSize = useRef<HTMLStyleElement>(null);
+
+  // One long page: just before printing (button or Ctrl+P), size the page to
+  // the report's height. The page is 210 mm wide, the same as on screen, so
+  // the measured height is the printed height. PDF pages top out near 5 m;
+  // longer reports continue on a second long page.
+  useEffect(() => {
+    const fit = () => {
+      if (!pageSize.current) return;
+      const h = article.current?.getBoundingClientRect().height ?? 0;
+      pageSize.current.textContent =
+        onePage && h > 0 ? `@media print { @page { size: 210mm ${Math.min(Math.ceil(h) + 8, 19000)}px; margin: 0; } }` : "";
+    };
+    fit();
+    window.addEventListener("beforeprint", fit);
+    return () => window.removeEventListener("beforeprint", fit);
+  }, [onePage]);
   const c = call.data;
   const x = c?.extracted_fields ?? null;
   const name = x?.name || c?.lead_name || (c?.direction === "inbound" ? "Caller" : "Lead");
@@ -165,7 +185,8 @@ export function LeadReport({ id }: { id: string }) {
 
   return (
     <div className="min-h-screen bg-neutral-100 text-neutral-900 [color-scheme:light] print:bg-white">
-      <PageMargins title={`Lead report · ${name} · ${when(c.created_at)}`} />
+      <style ref={pageSize} />
+      {!onePage && <PageMargins title={`Lead report · ${name} · ${when(c.created_at)}`} />}
       <div className="sticky top-0 z-10 border-b bg-white/95 backdrop-blur print:hidden">
         <div className="mx-auto flex max-w-[210mm] flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
           <Button variant="ghost" size="sm" asChild>
@@ -178,6 +199,7 @@ export function LeadReport({ id }: { id: string }) {
           <Option id="phone" label="Full phone number" checked={fullPhone} onChange={setFullPhone} />
           <Option id="transcript" label="Transcript" checked={showTranscript} onChange={setShowTranscript} />
           {hasRecording && <Option id="audio" label="Audio download link" checked={showAudio} onChange={setShowAudio} />}
+          <Option id="onepage" label="One long page" checked={onePage} onChange={setOnePage} />
           <div className="flex-1" />
           <Button size="sm" onClick={() => window.print()}>
             <DownloadIcon data-icon="inline-start" />
@@ -193,7 +215,13 @@ export function LeadReport({ id }: { id: string }) {
         )}
       </div>
 
-      <article className="mx-auto my-6 max-w-[210mm] bg-white px-[14mm] py-[12mm] shadow-sm print:my-0 print:max-w-none print:p-0 print:shadow-none">
+      <article
+        ref={article}
+        className={cn(
+          "mx-auto my-6 max-w-[210mm] bg-white px-[14mm] py-[12mm] shadow-sm print:my-0 print:shadow-none",
+          !onePage && "print:max-w-none print:p-0",
+        )}
+      >
         <header className="flex items-start justify-between gap-4 border-b-2 border-neutral-900 pb-3">
           <div>
             <p className="text-xs font-medium tracking-wider text-neutral-500 uppercase">{me.data?.org.name ?? "Lead report"}</p>
