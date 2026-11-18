@@ -27,8 +27,8 @@ use crate::{
     error::ApiError,
     middleware::{authenticate, track_http},
     routes::{
-        admin, agents, api_keys, auth, billing, calls, contacts, desk, health, ivr, kb, mcp,
-        metrics, plivo, recordings, stats, users, voices,
+        admin, agents, api_keys, auth, billing, calls, campaigns, contacts, desk, health, ivr, kb,
+        mcp, metrics, plivo, recordings, stats, users, voices,
     },
     state::AppState,
 };
@@ -61,6 +61,28 @@ pub fn build_router(state: AppState) -> Router {
             get(contacts::list_contacts).post(contacts::create_contact),
         )
         .route("/v1/contacts/import", post(contacts::import_contacts))
+        .route(
+            "/v1/campaigns",
+            get(campaigns::list_campaigns).post(campaigns::create_campaign),
+        )
+        .route(
+            "/v1/campaigns/{id}",
+            get(campaigns::get_campaign)
+                .put(campaigns::update_campaign)
+                .delete(campaigns::delete_campaign),
+        )
+        .route(
+            "/v1/campaigns/{id}/leads",
+            get(campaigns::list_leads).post(campaigns::add_leads),
+        )
+        .route(
+            "/v1/campaigns/{id}/leads/{lead}",
+            delete(campaigns::delete_lead),
+        )
+        .route("/v1/campaigns/{id}/estimate", get(campaigns::estimate))
+        .route("/v1/campaigns/{id}/start", post(campaigns::start))
+        .route("/v1/campaigns/{id}/pause", post(campaigns::pause))
+        .route("/v1/campaigns/{id}/cancel", post(campaigns::cancel))
         .route(
             "/v1/contacts/{id}",
             get(contacts::get_contact)

@@ -5,6 +5,7 @@ pub mod api_keys;
 pub mod auth;
 pub mod billing;
 pub mod calls;
+pub mod campaigns;
 pub mod contacts;
 pub mod desk;
 pub mod health;

@@ -38,11 +38,13 @@ struct Row {
     calls: i64,
     last_call_at: Option<DateTime<Utc>>,
     last_interest: Option<String>,
+    campaigns: i64,
 }
 
 const SELECT: &str =
     "SELECT k.id, k.phone, k.name, k.location, k.email, k.tags, k.notes, k.details, k.source, \
-       k.created_at, k.updated_at, COALESCE(s.calls, 0) AS calls, s.last_call_at, s.last_interest \
+       k.created_at, k.updated_at, COALESCE(s.calls, 0) AS calls, s.last_call_at, s.last_interest, \
+       (SELECT count(*) FROM campaign_leads cl WHERE cl.tenant_id = k.tenant_id AND cl.phone = k.phone) AS campaigns \
      FROM contacts k LEFT JOIN LATERAL ( \
        SELECT count(*) AS calls, max(c.created_at) AS last_call_at, \
          (array_agg(c.extracted_fields->>'interest_level' ORDER BY c.created_at DESC) \
@@ -74,6 +76,7 @@ fn row_json(p: &Principal, r: Row) -> Value {
         "calls": r.calls,
         "last_call_at": r.last_call_at,
         "last_interest": r.last_interest,
+        "campaigns": r.campaigns,
     })
 }
 
@@ -275,8 +278,8 @@ pub async fn import_contacts(
     ))
 }
 
-/// `GET /v1/contacts/{id}`: the contact and every call to or from its
-/// phone, newest first, with what each call found out.
+/// `GET /v1/contacts/{id}`: the contact, every call to or from its phone
+/// (newest first, with what each call found out) and its campaign entries.
 pub async fn get_contact(
     State(state): State<AppState>,
     p: Principal,
@@ -330,8 +333,46 @@ pub async fn get_contact(
             })
         })
         .collect();
+    type LeadRow = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        i32,
+        Option<String>,
+        Option<String>,
+        Option<Value>,
+        DateTime<Utc>,
+    );
+    let leads: Vec<LeadRow> = sqlx::query_as(
+        "SELECT l.id, l.campaign_id, cp.name, l.status, l.attempts, l.quality, l.outcome, l.result, l.updated_at \
+         FROM campaign_leads l JOIN campaigns cp ON cp.id = l.campaign_id \
+         WHERE l.tenant_id = $1 AND l.phone = $2 ORDER BY l.created_at DESC LIMIT 100",
+    )
+    .bind(p.tenant.0)
+    .bind(&r.phone)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::from)?;
+    let campaigns: Vec<Value> = leads
+        .into_iter()
+        .map(|l| {
+            json!({
+                "lead_id": l.0,
+                "campaign_id": l.1,
+                "campaign_name": l.2,
+                "status": l.3,
+                "attempts": l.4,
+                "quality": l.5,
+                "outcome": l.6,
+                "result": l.7,
+                "updated_at": l.8,
+            })
+        })
+        .collect();
     let mut out = row_json(&p, r);
     out["history"] = json!(history);
+    out["campaigns"] = json!(campaigns);
     Ok(Json(out))
 }
 

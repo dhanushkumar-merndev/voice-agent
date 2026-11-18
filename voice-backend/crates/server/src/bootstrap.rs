@@ -243,6 +243,7 @@ pub async fn build_state(
 pub fn spawn_housekeeping(state: &AppState) {
     crate::services::sysmon::spawn(state);
     crate::services::voice_sync::spawn(state);
+    crate::services::campaign::spawn(state);
 
     let s = state.clone();
     tokio::spawn(async move {

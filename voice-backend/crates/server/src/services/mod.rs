@@ -6,6 +6,7 @@ pub mod billing;
 pub mod booking;
 pub mod bridge;
 pub mod calls;
+pub mod campaign;
 pub mod contacts;
 pub mod crawl;
 pub mod crm;
