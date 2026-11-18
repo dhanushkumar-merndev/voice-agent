@@ -8,9 +8,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::{json, Value};
 use common::{assets::Voice, ids::DEFAULT_TENANT, AppError, ErrorCode};
 use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::{
     error::ApiResult,
@@ -63,11 +63,7 @@ pub async fn preview(
         ))
         .into());
     }
-    let custom = req
-        .text
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty());
+    let custom = req.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let (tenant, text) = match custom {
         Some(t) => {
             if t.chars().count() > MAX_TEXT_CHARS {
@@ -94,10 +90,7 @@ pub async fn preview(
     if !state.lines.has(&voice, &text) {
         check_spend_rate(&state, p.tenant)?;
     }
-    let clip = state
-        .lines
-        .get_or_synthesize(tenant, &voice, &text)
-        .await?;
+    let clip = state.lines.get_or_synthesize(tenant, &voice, &text).await?;
     if clip.is_empty() {
         return Err(AppError::new(ErrorCode::ProviderError, "speech could not be made").into());
     }

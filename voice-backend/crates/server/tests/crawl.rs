@@ -112,25 +112,41 @@ async fn crawls_a_site_into_documents() {
     })
     .await;
     assert!(batches >= 2);
-    let read: Vec<String> = collected.pages.iter().map(|(u, _)| u.path().to_owned()).collect();
+    let read: Vec<String> = collected
+        .pages
+        .iter()
+        .map(|(u, _)| u.path().to_owned())
+        .collect();
     for path in ["/", "/about", "/menus.php", "/index.php", "/thin"] {
         assert!(read.contains(&path.to_owned()), "{path} not read: {read:?}");
     }
     // The redirect landed on a page already read once: read twice is fine,
     // the duplicate is dropped when preparing.
     assert_eq!(collected.pdfs.len(), 1);
-    assert_eq!(reason(&collected.skipped, "/private/secret"), Some("blocked by the site's robots.txt"));
+    assert_eq!(
+        reason(&collected.skipped, "/private/secret"),
+        Some("blocked by the site's robots.txt")
+    );
     assert_eq!(reason(&collected.skipped, "/missing"), Some("answered 404"));
     // Never queued: other sites and sign-in pages.
-    assert!(collected.skipped.iter().all(|s| !s.url.contains("instagram") && !s.url.contains("login")));
+    assert!(collected
+        .skipped
+        .iter()
+        .all(|s| !s.url.contains("instagram") && !s.url.contains("login")));
     assert!(!read.iter().any(|p| p.contains("login")));
 
     let (prepared, skipped) = crawl::prepare(collected);
     let mut names: Vec<&str> = prepared.iter().map(|p| p.filename.as_str()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["about.md", "brochure.pdf", "home.md", "menus.md"], "{skipped:?}");
+    assert_eq!(
+        names,
+        ["about.md", "brochure.pdf", "home.md", "menus.md"],
+        "{skipped:?}"
+    );
     assert_eq!(reason(&skipped, "/thin"), Some("too little text"));
-    assert!(reason(&skipped, "/index.php").unwrap().starts_with("same text as"));
+    assert!(reason(&skipped, "/index.php")
+        .unwrap()
+        .starts_with("same text as"));
     let doc = |name: &str| {
         let p = prepared.iter().find(|p| p.filename == name).unwrap();
         String::from_utf8(p.data.clone()).unwrap()
@@ -142,7 +158,10 @@ async fn crawls_a_site_into_documents() {
     // The tracking parameter was dropped from the About link.
     assert!(doc("about.md").contains(&format!("Source: {start}about\n")));
     // /old redirects to /about, which is read once.
-    assert!(reason(&skipped, "/old").unwrap().ends_with("already read") || !read.contains(&"/old".to_owned()));
+    assert!(
+        reason(&skipped, "/old").unwrap().ends_with("already read")
+            || !read.contains(&"/old".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -150,9 +169,15 @@ async fn private_addresses_are_refused() {
     let start = site().await;
     // Without the local-test switch, a name that resolves to loopback is refused…
     let local = Url::parse(&format!("http://localhost:{}/", start.port().unwrap())).unwrap();
-    let c = crawl::collect(&crawl::client(false).unwrap(), &local, 5, |_, _| async { true }).await;
+    let c = crawl::collect(&crawl::client(false).unwrap(), &local, 5, |_, _| async {
+        true
+    })
+    .await;
     assert!(c.pages.is_empty());
-    assert_eq!(c.skipped.first().map(|s| s.reason.as_str()), Some("could not connect"));
+    assert_eq!(
+        c.skipped.first().map(|s| s.reason.as_str()),
+        Some("could not connect")
+    );
     // …and so is an IP address, before any connection.
     assert!(crawl::check_url(&start, false).is_err());
 }
@@ -160,21 +185,52 @@ async fn private_addresses_are_refused() {
 #[tokio::test]
 async fn crawl_requests_are_checked() {
     let h = start().await;
-    let (_, kb) = call(&h.app, "POST", "/v1/knowledge-bases", Some(ROOT), &[], Some(json!({ "name": "Site" }))).await;
+    let (_, kb) = call(
+        &h.app,
+        "POST",
+        "/v1/knowledge-bases",
+        Some(ROOT),
+        &[],
+        Some(json!({ "name": "Site" })),
+    )
+    .await;
     let path = format!("/v1/knowledge-bases/{}/crawl", kb["id"].as_str().unwrap());
     for (body, status, needle) in [
         (json!({ "url": "ftp://example.com" }), 400, "http and https"),
-        (json!({ "url": "http://169.254.169.254/latest" }), 400, "public website"),
-        (json!({ "url": "http://localhost:8080" }), 400, "public website"),
-        (json!({ "url": "chefpy.com", "max_pages": 500 }), 400, "max_pages"),
+        (
+            json!({ "url": "http://169.254.169.254/latest" }),
+            400,
+            "public website",
+        ),
+        (
+            json!({ "url": "http://localhost:8080" }),
+            400,
+            "public website",
+        ),
+        (
+            json!({ "url": "chefpy.com", "max_pages": 500 }),
+            400,
+            "max_pages",
+        ),
         // Valid, but this test server has no embedding model.
         (json!({ "url": "chefpy.com" }), 501, "embedding model"),
     ] {
         let (st, resp) = call(&h.app, "POST", &path, Some(ROOT), &[], Some(body.clone())).await;
         assert_eq!(st.as_u16(), status, "{body} → {resp}");
-        assert!(resp["error"]["message"].as_str().unwrap().contains(needle), "{body} → {resp}");
+        assert!(
+            resp["error"]["message"].as_str().unwrap().contains(needle),
+            "{body} → {resp}"
+        );
     }
-    let (st, list) = call(&h.app, "GET", &path.replace("/crawl", "/crawls"), Some(ROOT), &[], None).await;
+    let (st, list) = call(
+        &h.app,
+        "GET",
+        &path.replace("/crawl", "/crawls"),
+        Some(ROOT),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(st, 200);
     assert_eq!(list["crawls"], json!([]));
 }

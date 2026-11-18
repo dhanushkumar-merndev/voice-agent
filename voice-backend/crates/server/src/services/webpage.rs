@@ -20,9 +20,37 @@ const SKIPPED_TAGS: &[&str] = &[
 
 /// Elements that start a new line of text.
 const BLOCK_TAGS: &[&str] = &[
-    "p", "div", "section", "article", "main", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6",
-    "tr", "table", "blockquote", "dd", "dt", "dl", "figcaption", "figure", "address", "pre", "hr",
-    "br", "tbody", "thead", "body", "details", "summary",
+    "p",
+    "div",
+    "section",
+    "article",
+    "main",
+    "li",
+    "ul",
+    "ol",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "tr",
+    "table",
+    "blockquote",
+    "dd",
+    "dt",
+    "dl",
+    "figcaption",
+    "figure",
+    "address",
+    "pre",
+    "hr",
+    "br",
+    "tbody",
+    "thead",
+    "body",
+    "details",
+    "summary",
 ];
 
 /// File types never fetched.
@@ -35,12 +63,27 @@ const SKIPPED_EXTENSIONS: &[&str] = &[
 
 /// Path words of pages that are never knowledge (sign-in, carts, admin).
 const SKIPPED_PATH_WORDS: &[&str] = &[
-    "login", "signin", "sign-in", "signup", "sign-up", "register", "logout", "cart", "checkout",
-    "wp-admin", "wp-login", "my-account", "account", "password", "admin",
+    "login",
+    "signin",
+    "sign-in",
+    "signup",
+    "sign-up",
+    "register",
+    "logout",
+    "cart",
+    "checkout",
+    "wp-admin",
+    "wp-login",
+    "my-account",
+    "account",
+    "password",
+    "admin",
 ];
 
 /// Query parameters dropped from links (tracking).
-const TRACKING_PARAMS: &[&str] = &["fbclid", "gclid", "msclkid", "mc_cid", "mc_eid", "ref", "igshid"];
+const TRACKING_PARAMS: &[&str] = &[
+    "fbclid", "gclid", "msclkid", "mc_cid", "mc_eid", "ref", "igshid",
+];
 
 /// A page as readable text.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,7 +250,11 @@ fn hidden(el: &scraper::node::Element) -> bool {
     if el.attr("hidden").is_some() || el.attr("aria-hidden") == Some("true") {
         return true;
     }
-    let style = el.attr("style").unwrap_or("").replace(' ', "").to_ascii_lowercase();
+    let style = el
+        .attr("style")
+        .unwrap_or("")
+        .replace(' ', "")
+        .to_ascii_lowercase();
     if style.contains("display:none") || style.contains("visibility:hidden") {
         return true;
     }
@@ -218,7 +265,10 @@ fn hidden(el: &scraper::node::Element) -> bool {
         el.attr("class").unwrap_or("")
     )
     .to_ascii_lowercase();
-    marks.contains("cookie") || marks.contains("gdpr") || marks.contains("popup") || marks.contains("modal")
+    marks.contains("cookie")
+        || marks.contains("gdpr")
+        || marks.contains("popup")
+        || marks.contains("modal")
 }
 
 fn walk(el: ElementRef<'_>, b: &mut Lines) {
@@ -331,13 +381,16 @@ pub fn classify(url: &Url, site: &str) -> (Url, LinkKind) {
         .split(['/', '.', '_', '?'])
         .flat_map(|seg| std::iter::once(seg).chain(seg.split('-')))
         .collect();
-    if SKIPPED_PATH_WORDS
-        .iter()
-        .any(|w| words.contains(w) || path.contains(&format!("{w}.")) || path.contains(&format!("-{w}")))
-    {
+    if SKIPPED_PATH_WORDS.iter().any(|w| {
+        words.contains(w) || path.contains(&format!("{w}.")) || path.contains(&format!("-{w}"))
+    }) {
         return (u, LinkKind::Skip);
     }
-    let ext = path.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(_, e)| e);
+    let ext = path
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.rsplit_once('.'))
+        .map(|(_, e)| e);
     match ext {
         Some("pdf") => (u, LinkKind::Pdf),
         Some(e) if SKIPPED_EXTENSIONS.contains(&e) => (u, LinkKind::Skip),
@@ -356,7 +409,13 @@ pub fn file_name(url: &Url, pdf: bool) -> String {
         .trim_end_matches(".aspx");
     let mut slug: String = stem
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
     while slug.contains("--") {
         slug = slug.replace("--", "-");
@@ -587,8 +646,17 @@ mod tests {
         let site = "chefpy.com";
         let check = |s: &str| classify(&url(s), site);
         let (u, k) = check("https://www.chefpy.com/booking.php?utm_source=fb&city=pune#form");
-        assert_eq!((u.as_str(), k), ("https://www.chefpy.com/booking.php?city=pune", LinkKind::Page));
-        assert_eq!(check("https://chefpy.com/menus/brochure.PDF").1, LinkKind::Pdf);
+        assert_eq!(
+            (u.as_str(), k),
+            (
+                "https://www.chefpy.com/booking.php?city=pune",
+                LinkKind::Page
+            )
+        );
+        assert_eq!(
+            check("https://chefpy.com/menus/brochure.PDF").1,
+            LinkKind::Pdf
+        );
         for skip in [
             "https://chefpy.com/chef/chef-login.php",
             "https://chefpy.com/assets/css/style.css",
@@ -602,15 +670,27 @@ mod tests {
             assert_eq!(check(skip).1, LinkKind::Skip, "{skip}");
         }
         // Words that only contain a skipped word are fine.
-        assert_eq!(check("https://chefpy.com/become-a-chef.php").1, LinkKind::Page);
-        assert_eq!(check("https://chefpy.com/accountancy-services").1, LinkKind::Page);
+        assert_eq!(
+            check("https://chefpy.com/become-a-chef.php").1,
+            LinkKind::Page
+        );
+        assert_eq!(
+            check("https://chefpy.com/accountancy-services").1,
+            LinkKind::Page
+        );
     }
 
     #[test]
     fn file_names_follow_the_path() {
         assert_eq!(file_name(&url("https://chefpy.com/"), false), "home.md");
-        assert_eq!(file_name(&url("https://chefpy.com/index.php"), false), "home.md");
-        assert_eq!(file_name(&url("https://chefpy.com/chef-for-party.php"), false), "chef-for-party.md");
+        assert_eq!(
+            file_name(&url("https://chefpy.com/index.php"), false),
+            "home.md"
+        );
+        assert_eq!(
+            file_name(&url("https://chefpy.com/chef-for-party.php"), false),
+            "chef-for-party.md"
+        );
         assert_eq!(file_name(&url("https://x.com/a/B_c/"), false), "a-b-c.md");
         assert_eq!(file_name(&url("https://x.com/menu.pdf"), true), "menu.pdf");
         assert_eq!(file_name(&url("https://x.com/p?id=4"), false), "p-id-4.md");
@@ -659,15 +739,32 @@ mod tests {
         );
         assert_eq!(urls, ["https://x.com/a?b=1&c=2", "https://x.com/b"]);
         assert!(!index);
-        assert!(parse_sitemap("<sitemapindex><sitemap><loc>https://x.com/s1.xml</loc></sitemap></sitemapindex>").1);
+        assert!(
+            parse_sitemap(
+                "<sitemapindex><sitemap><loc>https://x.com/s1.xml</loc></sitemap></sitemapindex>"
+            )
+            .1
+        );
     }
 
     #[test]
     fn only_public_addresses() {
         for bad in [
-            "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1",
-            "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1",
-            "::ffff:10.0.0.1", "64:ff9b::7f00:1",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "64:ff9b::7f00:1",
         ] {
             assert!(!public_ip(bad.parse().unwrap()), "{bad}");
         }

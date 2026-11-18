@@ -10,6 +10,7 @@ import {
   GaugeIcon,
   Building2Icon,
   ChevronsUpDownIcon,
+  ContactRoundIcon,
   KeyRoundIcon,
   LandmarkIcon,
   LayoutDashboardIcon,
@@ -61,6 +62,7 @@ interface NavItem {
 const WORK: NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboardIcon },
   { href: "/calls", label: "Calls", icon: PhoneCallIcon },
+  { href: "/contacts", label: "Contacts", icon: ContactRoundIcon },
   { href: "/live", label: "Live", icon: ActivityIcon, show: (me) => !!me?.org.features.staff_calling || !!me?.org.features.ivr },
   { href: "/metrics", label: "Metrics", icon: GaugeIcon, show: canManage },
   { href: "/agents", label: "Agents", icon: BotIcon },

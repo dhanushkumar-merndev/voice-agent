@@ -121,7 +121,12 @@ pub fn client(allow_private: bool) -> Result<Client, AppError> {
             }
         }))
         .build()
-        .map_err(|e| AppError::new(ErrorCode::Internal, format!("could not build the web client: {e}")))
+        .map_err(|e| {
+            AppError::new(
+                ErrorCode::Internal,
+                format!("could not build the web client: {e}"),
+            )
+        })
 }
 
 /// What one fetch gave.
@@ -182,12 +187,18 @@ async fn fetch(client: &Client, url: &Url, site: &str) -> Fetched {
         .to_ascii_lowercase();
     if ctype.contains("application/pdf") {
         return match read_capped(res, MAX_PDF_BYTES).await {
-            Some(bytes) => Fetched::Pdf { url: final_url, bytes },
+            Some(bytes) => Fetched::Pdf {
+                url: final_url,
+                bytes,
+            },
             None => Fetched::Skip("PDF larger than 20 MB".to_owned()),
         };
     }
     if !(ctype.is_empty() || ctype.contains("text/html") || ctype.contains("xhtml")) {
-        return Fetched::Skip(format!("not a web page ({})", ctype.split(';').next().unwrap_or("")));
+        return Fetched::Skip(format!(
+            "not a web page ({})",
+            ctype.split(';').next().unwrap_or("")
+        ));
     }
     match read_capped(res, MAX_HTML_BYTES).await {
         Some(bytes) => Fetched::Html {
@@ -232,7 +243,12 @@ pub struct Collected {
 /// Reads up to `max_pages` pages of the site of `start`. `progress` is
 /// called after each batch with (pages read, pages skipped); returning
 /// `false` stops the crawl.
-pub async fn collect<F, Fut>(client: &Client, start: &Url, max_pages: u32, mut progress: F) -> Collected
+pub async fn collect<F, Fut>(
+    client: &Client,
+    start: &Url,
+    max_pages: u32,
+    mut progress: F,
+) -> Collected
 where
     F: FnMut(usize, usize) -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -487,7 +503,12 @@ pub async fn run(state: AppState, job: Job) {
     let client = match client(allow_private) {
         Ok(c) => c,
         Err(e) => {
-            report(&state, &job, json!({ "status": "failed", "error": e.to_string() })).await;
+            report(
+                &state,
+                &job,
+                json!({ "status": "failed", "error": e.to_string() }),
+            )
+            .await;
             return;
         }
     };
@@ -631,8 +652,22 @@ mod tests {
         let long = "Our chefs cook fresh food at your home for birthdays, weddings and house parties across Pune and Mumbai, with menus for every budget.";
         let c = Collected {
             pages: vec![
-                (url("https://x.com/"), page(&["## Welcome", long, "More words about the service on offer here."])),
-                (url("https://x.com/index.php"), page(&["## Welcome", long, "More words about the service on offer here."])),
+                (
+                    url("https://x.com/"),
+                    page(&[
+                        "## Welcome",
+                        long,
+                        "More words about the service on offer here.",
+                    ]),
+                ),
+                (
+                    url("https://x.com/index.php"),
+                    page(&[
+                        "## Welcome",
+                        long,
+                        "More words about the service on offer here.",
+                    ]),
+                ),
                 (url("https://x.com/terms"), page(&["Short."])),
             ],
             pdfs: vec![(url("https://x.com/menu.pdf"), b"%PDF-1.4".to_vec())],

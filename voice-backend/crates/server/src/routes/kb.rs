@@ -161,7 +161,11 @@ async fn remove_file(state: &AppState, key: Option<&str>) {
     kb_docs::remove_file(state, key).await;
 }
 
-pub(crate) async fn ensure_kb(state: &AppState, tenant: TenantId, kb: KbId) -> Result<(), AppError> {
+pub(crate) async fn ensure_kb(
+    state: &AppState,
+    tenant: TenantId,
+    kb: KbId,
+) -> Result<(), AppError> {
     let row: Option<(uuid::Uuid,)> =
         sqlx::query_as("SELECT id FROM knowledge_bases WHERE id = $1 AND tenant_id = $2")
             .bind(kb.0)
@@ -430,15 +434,18 @@ pub async fn start_crawl(
     ensure_kb(&state, p.tenant, kb).await?;
     let raw = req.url.trim();
     if raw.is_empty() || raw.len() > 2000 {
-        return Err(ApiError(AppError::bad_request("`url` must be a website address")));
+        return Err(ApiError(AppError::bad_request(
+            "`url` must be a website address",
+        )));
     }
     let with_scheme = if raw.contains("://") {
         raw.to_owned()
     } else {
         format!("https://{raw}")
     };
-    let start = reqwest::Url::parse(&with_scheme)
-        .map_err(|_| AppError::bad_request("`url` must be a website address like https://example.com"))?;
+    let start = reqwest::Url::parse(&with_scheme).map_err(|_| {
+        AppError::bad_request("`url` must be a website address like https://example.com")
+    })?;
     crate::services::crawl::check_url(&start, state.config.crawl_private_ok())
         .map_err(AppError::bad_request)?;
     let max_pages = req

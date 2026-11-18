@@ -794,3 +794,50 @@ export interface RelayStats {
   to_staff: RelayFlow;
   to_customer: RelayFlow;
 }
+
+export interface Contact {
+  id: string;
+  /** E.164; only the last 4 digits for read-only keys. */
+  phone: string;
+  name: string;
+  location: string | null;
+  email: string | null;
+  tags: string[];
+  notes: string | null;
+  /** Other imported columns (event date, occasion, guests…). */
+  details: Record<string, string>;
+  source: "manual" | "import" | "campaign";
+  created_at: string;
+  updated_at: string;
+  calls: number;
+  last_call_at: string | null;
+  last_interest: string | null;
+}
+
+export interface ContactList {
+  total: number;
+  limit: number;
+  offset: number;
+  tags: { tag: string; contacts: number }[];
+  contacts: Contact[];
+}
+
+export interface ContactCall {
+  call_id: string;
+  created_at: string;
+  direction: "outbound" | "inbound";
+  status: CallStatus;
+  duration_secs: number | null;
+  agent_name: string | null;
+  interest_level: string | null;
+  summary: string | null;
+  name: string | null;
+  outcome: string | null;
+  fields: Record<string, unknown>;
+  end_reason: string | null;
+  handled_by: string;
+}
+
+export interface ContactDetail extends Contact {
+  history: ContactCall[];
+}

@@ -760,7 +760,10 @@ mod tests {
         assert_eq!(v4.speaker_languages("priya"), None);
         assert_eq!(v3.speaker_languages("priya").map(|l| l.len()), Some(11));
         assert_eq!(cat.model_of("priya"), Some("bulbul:v3"));
-        assert_eq!(cat.model_of("zarina_en_conversation"), Some("bulbul:v4-flash"));
+        assert_eq!(
+            cat.model_of("zarina_en_conversation"),
+            Some("bulbul:v4-flash")
+        );
         assert_eq!(cat.model_of("nobody"), None);
         let simran = v4
             .voices()

@@ -107,7 +107,11 @@ mod tests {
     #[test]
     fn one_page_under_any_scheme_or_www() {
         let k = same_page_key("https://chefpy.com/menus.php");
-        for u in ["http://chefpy.com/menus.php", "https://www.chefpy.com/menus.php", "http://www.chefpy.com/menus.php"] {
+        for u in [
+            "http://chefpy.com/menus.php",
+            "https://www.chefpy.com/menus.php",
+            "http://www.chefpy.com/menus.php",
+        ] {
             assert_eq!(same_page_key(u), k, "{u}");
         }
         assert_ne!(same_page_key("https://chefpy.com/menus.php?x=1"), k);

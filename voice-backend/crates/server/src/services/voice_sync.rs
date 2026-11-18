@@ -150,7 +150,9 @@ static PERSONA: LazyLock<Option<Regex>> =
 pub fn parse_reference(page: &str) -> Option<BTreeMap<String, Vec<String>>> {
     const V3: &str = "**bulbul:v3:**";
     // The `speaker` parameter's description, then its enum on a later line.
-    let mut lines = page.lines().skip_while(|l| !l.trim_start().starts_with("- `speaker`"));
+    let mut lines = page
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("- `speaker`"));
     let about = lines.next()?;
     let allowed = lines.find(|l| l.contains("Allowed values:"))?;
     let start = about.find(V3)? + V3.len();
@@ -396,7 +398,12 @@ mod tests {
         let v4 = &m.models["bulbul:v4-flash"];
         assert_eq!(
             v4.speakers,
-            ["simran_en_conversation", "old_hi_voice", "new_hi_sales", "meera_ml_conversation"]
+            [
+                "simran_en_conversation",
+                "old_hi_voice",
+                "new_hi_sales",
+                "meera_ml_conversation"
+            ]
         );
         assert_eq!(v4.retired, ["old_hi_voice"]);
         // A new language shows up with its first persona.

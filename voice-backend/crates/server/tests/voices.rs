@@ -32,7 +32,10 @@ async fn create_agent(app: &Router, extra: Value) -> (axum::http::StatusCode, Va
 #[tokio::test]
 async fn voice_picker_and_daily_sync() {
     // A docs page with one extra v4 persona Sarvam "released" today.
-    let page = PAGE.replace("`tarun_te_narration`", "`tarun_te_narration`, `meera_te_support`");
+    let page = PAGE.replace(
+        "`tarun_te_narration`",
+        "`tarun_te_narration`, `meera_te_support`",
+    );
     let url = docs_server(page).await;
     let h = start_with(&[("VOICE_SYNC_URL", url.as_str()), ("VOICE_SYNC", "false")]).await;
 
@@ -54,7 +57,11 @@ async fn voice_picker_and_daily_sync() {
     assert!(opts["voice_samples"]["ta-IN"].as_str().unwrap().len() > 10);
 
     // An agent's voice: the model is looked up when left out.
-    let (status, a) = create_agent(&h.app, json!({ "language": "hi-IN", "voice": "aparna_hi_customer" })).await;
+    let (status, a) = create_agent(
+        &h.app,
+        json!({ "language": "hi-IN", "voice": "aparna_hi_customer" }),
+    )
+    .await;
     assert_eq!(status, 201, "{a}");
     assert_eq!(a["tts_model"], "bulbul:v4-flash");
     // A v3 voice speaks every language, so it fits Auto.
@@ -68,8 +75,14 @@ async fn voice_picker_and_daily_sync() {
     // Refusals: a Hindi persona for Tamil, a voice of another model, an
     // unknown voice, a model with no voice.
     for (extra, needle) in [
-        (json!({ "language": "ta-IN", "voice": "aparna_hi_customer" }), "does not speak ta-IN"),
-        (json!({ "voice": "priya", "tts_model": "bulbul:v4-flash" }), "not a bulbul:v4-flash voice"),
+        (
+            json!({ "language": "ta-IN", "voice": "aparna_hi_customer" }),
+            "does not speak ta-IN",
+        ),
+        (
+            json!({ "voice": "priya", "tts_model": "bulbul:v4-flash" }),
+            "not a bulbul:v4-flash voice",
+        ),
         (json!({ "voice": "nobody_xx" }), "unknown `voice`"),
         (json!({ "tts_model": "bulbul:v3" }), "needs `voice`"),
     ] {
@@ -81,13 +94,33 @@ async fn voice_picker_and_daily_sync() {
 
     // Preview checks the voice and language before any speech is made.
     for (body, needle) in [
-        (json!({ "model": "bulbul:v4-flash", "voice": "aparna_hi_customer", "language": "ta-IN" }), "does not speak"),
-        (json!({ "model": "bulbul:v2", "voice": "anushka", "language": "hi-IN" }), "unknown `model`"),
-        (json!({ "model": "bulbul:v3", "voice": "priya", "language": "hi-IN", "text": "x".repeat(201) }), "at most 200"),
+        (
+            json!({ "model": "bulbul:v4-flash", "voice": "aparna_hi_customer", "language": "ta-IN" }),
+            "does not speak",
+        ),
+        (
+            json!({ "model": "bulbul:v2", "voice": "anushka", "language": "hi-IN" }),
+            "unknown `model`",
+        ),
+        (
+            json!({ "model": "bulbul:v3", "voice": "priya", "language": "hi-IN", "text": "x".repeat(201) }),
+            "at most 200",
+        ),
     ] {
-        let (status, resp) = call(&h.app, "POST", "/v1/voices/preview", Some(ROOT), &[], Some(body.clone())).await;
+        let (status, resp) = call(
+            &h.app,
+            "POST",
+            "/v1/voices/preview",
+            Some(ROOT),
+            &[],
+            Some(body.clone()),
+        )
+        .await;
         assert_eq!(status, 400, "{body} → {resp}");
-        assert!(resp["error"]["message"].as_str().unwrap().contains(needle), "{resp}");
+        assert!(
+            resp["error"]["message"].as_str().unwrap().contains(needle),
+            "{resp}"
+        );
     }
 
     // The new persona is unknown until the sync runs…
@@ -95,10 +128,17 @@ async fn voice_picker_and_daily_sync() {
     assert_eq!(status, 400);
     let (status, report) = call(&h.app, "POST", "/v1/admin/voices", Some(ROOT), &[], None).await;
     assert_eq!(status, 200, "{report}");
-    assert_eq!(report["added"]["bulbul:v4-flash"], json!(["meera_te_support"]));
+    assert_eq!(
+        report["added"]["bulbul:v4-flash"],
+        json!(["meera_te_support"])
+    );
     assert_eq!(report["counts"]["bulbul:v3"], 37);
     // …and usable right after, without a restart.
-    let (status, a) = create_agent(&h.app, json!({ "language": "te-IN", "voice": "meera_te_support" })).await;
+    let (status, a) = create_agent(
+        &h.app,
+        json!({ "language": "te-IN", "voice": "meera_te_support" }),
+    )
+    .await;
     assert_eq!(status, 201, "{a}");
     assert_eq!(a["tts_model"], "bulbul:v4-flash");
     let (_, st) = call(&h.app, "GET", "/v1/admin/voices", Some(ROOT), &[], None).await;
@@ -132,7 +172,13 @@ async fn a_broken_docs_page_keeps_the_last_good_list() {
     let h = start_with(&[("VOICE_SYNC_URL", url.as_str()), ("VOICE_SYNC", "false")]).await;
     let (status, body) = call(&h.app, "POST", "/v1/admin/voices", Some(ROOT), &[], None).await;
     assert_eq!(status, 502, "{body}");
-    assert!(body["error"]["message"].as_str().unwrap().contains("keeping the last good list"));
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("keeping the last good list"));
     let (_, opts) = call(&h.app, "GET", "/v1/options", Some(ROOT), &[], None).await;
-    assert_eq!(opts["tts_catalog"][0]["voices"].as_array().unwrap().len(), 222);
+    assert_eq!(
+        opts["tts_catalog"][0]["voices"].as_array().unwrap().len(),
+        222
+    );
 }

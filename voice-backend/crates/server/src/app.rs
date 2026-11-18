@@ -27,8 +27,8 @@ use crate::{
     error::ApiError,
     middleware::{authenticate, track_http},
     routes::{
-        admin, agents, api_keys, auth, billing, calls, desk, health, ivr, kb, mcp, metrics, plivo,
-        recordings, stats, users, voices,
+        admin, agents, api_keys, auth, billing, calls, contacts, desk, health, ivr, kb, mcp,
+        metrics, plivo, recordings, stats, users, voices,
     },
     state::AppState,
 };
@@ -56,6 +56,17 @@ pub fn build_router(state: AppState) -> Router {
             get(api_keys::list_keys).post(api_keys::create_key),
         )
         .route("/v1/api-keys/{id}", delete(api_keys::revoke_key))
+        .route(
+            "/v1/contacts",
+            get(contacts::list_contacts).post(contacts::create_contact),
+        )
+        .route("/v1/contacts/import", post(contacts::import_contacts))
+        .route(
+            "/v1/contacts/{id}",
+            get(contacts::get_contact)
+                .put(contacts::update_contact)
+                .delete(contacts::delete_contact),
+        )
         .route(
             "/v1/admin/orgs",
             get(admin::list_orgs).post(admin::create_org),
