@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { CheckCircle2Icon, ChevronDownIcon, GlobeIcon, Loader2Icon, SparklesIcon, XCircleIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckCircle2Icon, ChevronDownIcon, GlobeIcon, Loader2Icon, SparklesIcon, XCircleIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { relative } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { KbCrawl } from "@/lib/types";
+import type { KbCrawl, KbDetails, KbDocumentRun } from "@/lib/types";
 
 export const DEFAULT_PAGES = 50;
 export const MAX_PAGES = 200;
@@ -261,10 +261,11 @@ const RESULT_LABEL: Record<KbCrawl["ai_pages"][number]["result"], string> = {
  */
 export function KbAiCost({ kbId, total }: { kbId: string; total: number }) {
   const [open, setOpen] = useState(false);
-  const crawls = useApi<{ ai_cost_total_inr: number; crawls: KbCrawl[] }>(`knowledge-bases/${kbId}/crawls`);
+  const crawls = useApi<{ ai_cost_total_inr: number; crawls: KbCrawl[]; document_runs: KbDocumentRun[] }>(`knowledge-bases/${kbId}/crawls`);
   const sum = crawls.data?.ai_cost_total_inr ?? total;
   if (sum <= 0) return null;
   const imports = (crawls.data?.crawls ?? []).filter((c) => c.ai_pages.length > 0 || c.ai_cost_inr > 0);
+  const runs = crawls.data?.document_runs ?? [];
   return (
     <>
       <Button variant="outline" onClick={() => setOpen(true)} title="What the AI cost, by import and page">
@@ -276,7 +277,7 @@ export function KbAiCost({ kbId, total }: { kbId: string; total: number }) {
           <DialogHeader>
             <DialogTitle>AI cost: ₹{sum.toFixed(2)}</DialogTitle>
             <DialogDescription>
-              What optimising this knowledge base&apos;s website imports cost, before GST. Searching it during calls costs nothing extra.
+              What optimising this knowledge base with AI cost (website imports and uploaded files), before GST. Searching it during calls costs nothing extra.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4">
@@ -317,6 +318,41 @@ export function KbAiCost({ kbId, total }: { kbId: string; total: number }) {
                 </Table>
               </div>
             ))}
+            {runs.length > 0 && (
+              <div className="grid gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                  <span className="font-medium">Uploaded files</span>
+                  <span className="tabular-nums text-muted-foreground">
+                    ₹{runs.reduce((a, r) => a + r.cost_inr, 0).toFixed(2)}
+                  </span>
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>File</TableHead>
+                      <TableHead>Result</TableHead>
+                      <TableHead className="text-right">Cost</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {runs.map((r) => (
+                      <TableRow key={r.created_at + r.name}>
+                        <TableCell className="max-w-56 truncate" title={relative(r.created_at)}>
+                          {r.name}
+                        </TableCell>
+                        <TableCell className="whitespace-normal">
+                          <span className={cn(r.result === "kept" ? "text-amber-600" : "text-emerald-600")}>
+                            {RESULT_LABEL[r.result]}
+                          </span>
+                          {r.reason && <span className="block text-xs text-muted-foreground">{r.reason}</span>}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">₹{r.cost_inr.toFixed(2)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
             {crawls.data && crawls.data.crawls.length >= 10 && (
               <p className="text-xs text-muted-foreground">The last 10 imports are listed; the total includes every import.</p>
             )}
@@ -331,3 +367,108 @@ export function KbAiCost({ kbId, total }: { kbId: string; total: number }) {
     </>
   );
 }
+
+/**
+ * Key details callers ask about (business name, address, hours…) that the
+ * latest website import did not find. Answers become a "Business details"
+ * document the agent can search.
+ */
+export function KbDetailsCard({ kbId }: { kbId: string }) {
+  const info = useApi<KbDetails>(`knowledge-bases/${kbId}/details`);
+  if (!info.data) return null;
+  const missing = info.data.missing ?? [];
+  const items = [...new Set([...missing, ...Object.keys(info.data.details)])];
+  if (items.length === 0) return null;
+  return <DetailsForm kbId={kbId} items={items} missing={missing} saved={info.data.details} onSaved={info.reload} />;
+}
+
+function DetailsForm({
+  kbId,
+  items,
+  missing,
+  saved,
+  onSaved,
+}: {
+  kbId: string;
+  items: string[];
+  missing: string[];
+  saved: Record<string, string>;
+  onSaved: () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>(saved);
+  const [busy, setBusy] = useState(false);
+  const open = missing.filter((m) => !saved[m]?.trim());
+  const dirty = items.some((i) => (values[i] ?? "").trim() !== (saved[i] ?? "").trim());
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const details = Object.fromEntries(items.map((i) => [i, (values[i] ?? "").trim()]));
+      await apiSend("PUT", `knowledge-bases/${kbId}/details`, { details });
+      toast.success("Business details saved", { description: "The agent can now answer these." });
+      onSaved();
+    } catch (err) {
+      toast.error("Not saved", { description: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card className={cn(open.length > 0 && "border-amber-500/50")}>
+      <CardContent>
+        <form onSubmit={save} className="grid gap-4">
+          <div className="flex gap-3">
+            <AlertTriangleIcon className={cn("mt-0.5 size-5 shrink-0", open.length > 0 ? "text-amber-600" : "text-muted-foreground")} />
+            <div className="grid gap-1">
+              <p className="font-medium">
+                {open.length > 0
+                  ? `${open.length} key ${open.length === 1 ? "detail is" : "details are"} missing from the website`
+                  : "Business details"}
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Callers often ask about these, but the website does not say. Add what you can; the agent will answer from it. Leave the rest
+                empty.
+              </p>
+            </div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {items.map((item) => (
+              <div key={item} className="grid gap-1.5">
+                <Label htmlFor={`detail-${item}`}>{item}</Label>
+                <Input
+                  id={`detail-${item}`}
+                  value={values[item] ?? ""}
+                  maxLength={1000}
+                  placeholder={PLACEHOLDERS[item] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [item]: e.target.value }))}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end">
+            <Button type="submit" disabled={busy || !dirty}>
+              {busy && <Loader2Icon className="animate-spin" data-icon="inline-start" />}
+              Save details
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+const PLACEHOLDERS: Record<string, string> = {
+  "Business name": "Star Homes",
+  "Address or location": "12 MG Road, Hassan, Karnataka 573201",
+  "Areas served": "Bangalore, Mysore and Hassan",
+  "Phone number": "+91 98765 43210",
+  "Email or WhatsApp": "hello@example.com, WhatsApp +91 98765 43210",
+  "Working hours": "9 AM to 9 PM, every day",
+  "Services offered": "Home chefs for parties, daily cooks, catering",
+  Prices: "Small party (up to 20 guests) from ₹7,500",
+  "How to book": "Call or WhatsApp; 30% advance confirms the date",
+  "Payment methods": "UPI, cash, bank transfer",
+  "Cancellation or refund policy": "Full refund up to 48 hours before the event",
+};

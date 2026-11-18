@@ -613,6 +613,7 @@ async fn report(state: &AppState, job: &Job, fields: serde_json::Value) -> bool 
            ai_cost_inr = COALESCE(($2->>'ai_cost_inr')::float8, ai_cost_inr), \
            ai_notes = COALESCE($2->'ai_notes', ai_notes), \
            ai_pages = COALESCE($2->'ai_pages', ai_pages), \
+           missing = CASE WHEN $2 ? 'missing' THEN $2->'missing' ELSE missing END, \
            skipped = COALESCE($2->'skipped', skipped), \
            error = COALESCE($2->>'error', error), \
            finished_at = CASE WHEN $2->>'status' IN ('done', 'failed') THEN now() ELSE finished_at END, \
@@ -703,6 +704,8 @@ pub async fn run(state: AppState, job: Job) {
     let mut ai_cost = 0.0f64;
     let mut ai_notes: Vec<serde_json::Value> = Vec::new();
     let mut ai_pages: Vec<serde_json::Value> = Vec::new();
+    // Key details the site does not state (None: not checked).
+    let mut missing: Option<Vec<String>> = None;
     let attempted: Vec<bool> = prepared
         .iter()
         .map(|p| p.content_type == "text/markdown" && p.filename != "contact-and-location.md")
@@ -776,8 +779,15 @@ pub async fn run(state: AppState, job: Job) {
         .collect();
     if let Some(site) = &first_site {
         match kb_optimise::overview(&state, job.tenant, &site_name, &notes).await {
-            Ok((text, cost)) => {
+            Ok((
+                kb_optimise::Overview {
+                    text,
+                    missing: gaps,
+                },
+                cost,
+            )) => {
                 ai_cost += cost;
+                missing = gaps;
                 ai_pages.insert(
                     0,
                     json!({ "name": "business-overview.md", "url": site.to_string(), "result": "overview", "reason": null, "cost_inr": cost }),
@@ -809,7 +819,7 @@ pub async fn run(state: AppState, job: Job) {
     if !report(
         &state,
         &job,
-        json!({ "status": "saving", "pages_optimised": optimised, "ai_cost_inr": ai_cost, "ai_notes": ai_notes, "ai_pages": ai_pages }),
+        json!({ "status": "saving", "pages_optimised": optimised, "ai_cost_inr": ai_cost, "ai_notes": ai_notes, "ai_pages": ai_pages, "missing": missing }),
     )
     .await
     {

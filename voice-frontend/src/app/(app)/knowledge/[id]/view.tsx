@@ -2,11 +2,11 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ExternalLinkIcon, EyeIcon, FileTextIcon, GlobeIcon, Loader2Icon, SearchIcon, Trash2Icon, UploadCloudIcon } from "lucide-react";
+import { ExternalLinkIcon, EyeIcon, FileTextIcon, GlobeIcon, Loader2Icon, SearchIcon, SparklesIcon, Trash2Icon, UploadCloudIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { ErrorAlert, LoadingBlock, PageHeader } from "@/components/common";
-import { CrawlDialog, CrawlProgress, KbAiCost } from "@/components/kb-crawl";
+import { CrawlDialog, CrawlProgress, KbAiCost, KbDetailsCard } from "@/components/kb-crawl";
 import { DocumentSheet } from "@/components/kb-document";
 import {
   AlertDialog,
@@ -54,6 +54,7 @@ export function KnowledgeBaseView({ id }: { id: string }) {
   const [viewing, setViewing] = useState<KbDocument | null>(null);
   const [crawlOpen, setCrawlOpen] = useState(false);
   const [crawlStarted, setCrawlStarted] = useState(0);
+  const [optimising, setOptimising] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   async function upload(files: FileList | File[]) {
@@ -79,6 +80,25 @@ export function KnowledgeBaseView({ id }: { id: string }) {
       }
     }
     list.reload();
+  }
+
+  async function optimise(doc: KbDocument) {
+    setOptimising(doc.id);
+    try {
+      const r = await apiSend<{ optimised: boolean; reason: string | null; cost_inr: number; filename?: string }>(
+        "POST",
+        `knowledge-bases/${id}/documents/${doc.id}/optimise`,
+      );
+      const cost = `AI cost ₹${r.cost_inr.toFixed(2)}`;
+      if (r.optimised) toast.success(`${doc.filename} optimised`, { description: `Replaced by ${r.filename}. ${cost}` });
+      else toast.warning(`${doc.filename} kept as it is`, { description: `${r.reason ?? "The AI could not improve it."} ${cost}` });
+      docs.reload();
+      list.reload();
+    } catch (e) {
+      toast.error("Not optimised", { description: errorMessage(e) });
+    } finally {
+      setOptimising(null);
+    }
   }
 
   async function removeDoc(doc: KbDocument) {
@@ -180,6 +200,8 @@ export function KnowledgeBaseView({ id }: { id: string }) {
             }}
           />
 
+          <KbDetailsCard key={`details-${docs.data?.documents.length ?? 0}`} kbId={id} />
+
           <CrawlProgress
             kbId={id}
             restart={crawlStarted}
@@ -220,7 +242,7 @@ export function KnowledgeBaseView({ id }: { id: string }) {
                       <TableHead className="text-right">Chunks</TableHead>
                       <TableHead className="hidden text-right sm:table-cell">Size</TableHead>
                       <TableHead className="hidden md:table-cell">Added</TableHead>
-                      <TableHead className="w-20 pr-4" />
+                      <TableHead className="w-28 pr-4" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -236,7 +258,7 @@ export function KnowledgeBaseView({ id }: { id: string }) {
                             <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
                             <span className="truncate">{d.filename}</span>
                           </button>
-                          {d.source_url && (
+                          {d.source_url?.startsWith("http") && (
                             <a
                               href={d.source_url}
                               target="_blank"
@@ -258,6 +280,18 @@ export function KnowledgeBaseView({ id }: { id: string }) {
                         <TableCell className="hidden text-sm text-muted-foreground md:table-cell">{relative(d.created_at)}</TableCell>
                         <TableCell className="pr-4">
                           <div className="flex justify-end gap-1">
+                            {!d.source_url && d.status === "ready" && (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Optimise ${d.filename} with AI`}
+                                title="Optimise with AI: rewrite into a clean note (keeps every price, phone and email)"
+                                disabled={optimising !== null}
+                                onClick={() => optimise(d)}
+                              >
+                                {optimising === d.id ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
+                              </Button>
+                            )}
                             <Button variant="ghost" size="icon-sm" aria-label={`View ${d.filename}`} title="View" onClick={() => setViewing(d)}>
                               <EyeIcon />
                             </Button>

@@ -234,3 +234,128 @@ async fn crawl_requests_are_checked() {
     assert_eq!(st, 200);
     assert_eq!(list["crawls"], json!([]));
 }
+
+#[tokio::test]
+async fn missing_details_and_optimising_one_document() {
+    let h = start().await;
+    let (_, kb) = call(
+        &h.app,
+        "POST",
+        "/v1/knowledge-bases",
+        Some(ROOT),
+        &[],
+        Some(json!({ "name": "Notes" })),
+    )
+    .await;
+    let kb_id = kb["id"].as_str().unwrap().to_owned();
+    let details = format!("/v1/knowledge-bases/{kb_id}/details");
+
+    // No website import yet: the checklist, nothing found missing.
+    let (st, body) = call(&h.app, "GET", &details, Some(ROOT), &[], None).await;
+    assert_eq!(st, 200, "{body}");
+    assert!(body["checklist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "Working hours"));
+    assert!(body["missing"].is_null());
+
+    for (bad, needle) in [
+        (json!({ "details": { "Working hours": 9 } }), "must be text"),
+        (json!({ "details": { "": "x" } }), "1-60 characters"),
+        (json!({ "detail": {} }), "invalid JSON"),
+    ] {
+        let (st, body) = call(&h.app, "PUT", &details, Some(ROOT), &[], Some(bad)).await;
+        assert_eq!(st, 400, "{body}");
+        assert!(
+            body["error"]["message"].as_str().unwrap().contains(needle),
+            "{body}"
+        );
+    }
+    // Only blank answers: saved as empty, nothing to add to the knowledge base.
+    let (st, body) = call(
+        &h.app,
+        "PUT",
+        &details,
+        Some(ROOT),
+        &[],
+        Some(json!({ "details": { "Working hours": "  " } })),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["details"], json!({}));
+
+    // A finished import that found gaps: the latest one is reported.
+    sqlx::query(
+        "INSERT INTO kb_crawls (id, tenant_id, kb_id, url, max_pages, status, missing) \
+         VALUES ($1, $2, $3, 'https://example.com/', 10, 'done', '[\"Working hours\", \"Prices\"]')",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(common::ids::DEFAULT_TENANT.0)
+    .bind(uuid::Uuid::parse_str(&kb_id).unwrap())
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let (_, body) = call(&h.app, "GET", &details, Some(ROOT), &[], None).await;
+    assert_eq!(body["missing"], json!(["Working hours", "Prices"]));
+
+    // Optimising a document: the fake AI's answer is not a note, so the
+    // document stays as it is; the attempt shows in the cost breakdown.
+    let doc = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO kb_documents (id, tenant_id, kb_id, filename, status) VALUES ($1, $2, $3, 'menu.txt', 'ready')",
+    )
+    .bind(doc)
+    .bind(common::ids::DEFAULT_TENANT.0)
+    .bind(uuid::Uuid::parse_str(&kb_id).unwrap())
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let zero = format!("[{}]", vec!["0"; 1024].join(","));
+    sqlx::query(
+        "INSERT INTO kb_chunks (id, tenant_id, kb_id, document_id, seq, content, token_count, embedding) \
+         VALUES ($1, $2, $3, $4, 0, 'Veg thali Rs 450 per plate. Call 94227 99299.', 12, $5::vector)",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(common::ids::DEFAULT_TENANT.0)
+    .bind(uuid::Uuid::parse_str(&kb_id).unwrap())
+    .bind(doc)
+    .bind(zero)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let optimise = format!("/v1/knowledge-bases/{kb_id}/documents/{doc}/optimise");
+    let (st, body) = call(&h.app, "POST", &optimise, Some(ROOT), &[], None).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["optimised"], false);
+    assert!(
+        body["reason"].as_str().is_some_and(|r| !r.is_empty()),
+        "{body}"
+    );
+    let (st, body) = call(
+        &h.app,
+        "POST",
+        &format!(
+            "/v1/knowledge-bases/{kb_id}/documents/{}/optimise",
+            uuid::Uuid::now_v7()
+        ),
+        Some(ROOT),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, 404, "{body}");
+    let (_, crawls) = call(
+        &h.app,
+        "GET",
+        &format!("/v1/knowledge-bases/{kb_id}/crawls"),
+        Some(ROOT),
+        &[],
+        None,
+    )
+    .await;
+    let runs = crawls["document_runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{crawls}");
+    assert_eq!(runs[0]["name"], "menu.txt");
+    assert_eq!(runs[0]["result"], "kept");
+}

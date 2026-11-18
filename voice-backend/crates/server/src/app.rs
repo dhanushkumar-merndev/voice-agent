@@ -213,6 +213,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/knowledge-bases/{id}/search", post(kb::search))
         .route("/v1/knowledge-bases/{id}/crawl", post(kb::start_crawl))
         .route("/v1/knowledge-bases/{id}/crawls", get(kb::list_crawls))
+        .route(
+            "/v1/knowledge-bases/{id}/documents/{doc}/optimise",
+            post(kb::optimise_document),
+        )
+        .route(
+            "/v1/knowledge-bases/{id}/details",
+            get(kb::get_details).put(kb::put_details),
+        )
         // MCP for assistants: same keys, same permissions, per tool.
         .route(
             "/mcp",

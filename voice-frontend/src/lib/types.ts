@@ -410,6 +410,24 @@ export interface KbCrawl {
   ai_notes: { url: string; reason: string }[];
   /** What the AI did with each page, and its cost. */
   ai_pages: { name: string; url: string; result: "optimised" | "kept" | "overview" | "no_overview"; reason: string | null; cost_inr: number }[];
+  /** Key details (business name, address, hours…) the site does not state; null when not checked. */
+  missing: string[] | null;
+}
+
+/** "Optimise with AI" on one uploaded document. */
+export interface KbDocumentRun {
+  name: string;
+  result: "optimised" | "kept";
+  reason: string | null;
+  cost_inr: number;
+  created_at: string;
+}
+
+/** Key details the latest import found missing, and the answers typed for them. */
+export interface KbDetails {
+  checklist: string[];
+  missing: string[] | null;
+  details: Record<string, string>;
 }
 
 export interface KbDocumentDetail extends Omit<KbDocument, "chunks"> {
