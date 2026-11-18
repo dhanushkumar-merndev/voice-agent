@@ -555,11 +555,11 @@ pub(crate) async fn prepare_ai(
                     own.to_owned()
                 }
             } else {
-                lines
-                    .default_greeting
-                    .replace("{name}", req.lead_name.trim())
+                lines.default_greeting.clone()
             }
         });
+    // `{name}` in any greeting is the lead's name ("Hi {name}, I'm Riya…").
+    let greeting_body = fill_name(&greeting_body, &req.lead_name);
     // The fixed disclosure always comes first; the request cannot replace it.
     let greeting_text = format!("{} {}", lines.disclosure, greeting_body.trim());
 
@@ -567,12 +567,18 @@ pub(crate) async fn prepare_ai(
         .chars()
         .take(1000)
         .collect();
-    // Two clips: the disclosure is the same on every call for this voice (so
-    // it is cached once) and always plays in full; the body can be interrupted.
+    // Two clips: the disclosure is the same neutral voice on every call (made
+    // once for the platform at startup) and always plays in full; the body,
+    // in the agent's voice, can be interrupted.
+    let notice_voice = disclosure_voice(state, &initial_language);
     let (disclosure_audio, greeting_audio, kb_context) = tokio::join!(
-        state
-            .lines
-            .get_or_synthesize_billed(tenant, &voice, &lines.disclosure),
+        async {
+            state
+                .lines
+                .get_or_synthesize(DEFAULT_TENANT, &notice_voice, &lines.disclosure)
+                .await
+                .map(|a| (a, 0.0))
+        },
         state
             .lines
             .get_or_synthesize_billed(tenant, &voice, greeting_body.trim()),
@@ -873,6 +879,25 @@ pub async fn warm_all_voices(state: &AppState) {
             .assets
             .voices
             .resolve(&language, &state.config.sarvam.tts_model, None);
+        // The AI and recording notice, in its own voice.
+        let notice = disclosure_voice(state, &language);
+        let disclosure = state.assets.lines(&language).disclosure.clone();
+        if !disclosure.trim().is_empty()
+            && state.assets.line_languages().any(|l| l == language)
+            && !state.lines.has(&notice, &disclosure)
+        {
+            match state
+                .lines
+                .get_or_synthesize(tenant, &notice, &disclosure)
+                .await
+            {
+                Ok(_) => made += 1,
+                Err(e) => {
+                    failed += 1;
+                    tracing::debug!(%language, error = %e, "warm-up notice failed; will retry next start");
+                }
+            }
+        }
         let mut texts = line_texts(state, &language);
         texts.extend(
             state
@@ -944,8 +969,29 @@ pub async fn warm_llm(state: &AppState) {
 }
 
 /// Longest greeting a request may add after the fixed disclosure line
-/// (about 6 s of speech together with it).
-const MAX_GREETING_CHARS: usize = 100;
+/// (about 7 s of speech together with it).
+const MAX_GREETING_CHARS: usize = 130;
+
+/// How much faster than the language's normal voice the AI and recording
+/// notice is spoken.
+const DISCLOSURE_PACE: f32 = 1.15;
+
+/// The voice of the AI and recording notice: the language's neutral
+/// default voice, a little faster, the same for every agent.
+pub fn disclosure_voice(state: &AppState, language: &str) -> common::assets::Voice {
+    let mut v = state
+        .assets
+        .voices
+        .resolve(language, &state.config.sarvam.tts_model, None);
+    v.pace = (v.pace * DISCLOSURE_PACE).clamp(0.5, 2.0);
+    v
+}
+
+/// `{name}` in a greeting becomes the lead's name ("there" when unknown).
+pub fn fill_name(greeting: &str, lead_name: &str) -> String {
+    let name = lead_name.trim();
+    greeting.replace("{name}", if name.is_empty() { "there" } else { name })
+}
 
 /// A request's greeting must be short: the disclosure is added by the
 /// system, so the greeting only introduces the caller's reason for calling.
@@ -1345,6 +1391,11 @@ mod tests {
         .is_ok());
         // Counted in characters, so Indic scripts get the same room as English.
         assert!(check_greeting("ಸ್ಟಾರ್ ಸ್ಮೈಲ್ ಡೆಂಟಲ್ ಕ್ಲಿನಿಕ್‌ನಿಂದ ಕರೆ ಮಾಡುತ್ತಿದ್ದೇನೆ. ನಿಮ್ಮ ಚೆಕ್-ಅಪ್ ಬುಕ್ ಮಾಡೋಣವೇ?").is_ok());
-        assert!(check_greeting(&"Hello and welcome, ".repeat(6)).is_err());
+        assert!(check_greeting(&"Hello and welcome, ".repeat(8)).is_err());
+        assert_eq!(
+            super::fill_name("Hi {name}, I'm Riya.", " Vinay "),
+            "Hi Vinay, I'm Riya."
+        );
+        assert_eq!(super::fill_name("Hi {name}, I'm Riya.", ""), "Hi there, I'm Riya.");
     }
 }

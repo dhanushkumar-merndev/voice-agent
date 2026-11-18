@@ -443,7 +443,7 @@ pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value>
         "tts_catalog": tts_catalog,
         "voice_samples": catalog.samples,
         "default_max_duration_secs": cfg.pipeline.default_max_duration_secs,
-        "greeting_max_chars": 100,
+        "greeting_max_chars": 130,
         "call_hours": {
             "enforced": hours.enforced,
             "start_hour": hours.start_hour,

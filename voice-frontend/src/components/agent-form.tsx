@@ -115,7 +115,7 @@ export function AgentForm({ agent }: { agent?: Agent }) {
   const kbs = useApi<{ knowledge_bases: KnowledgeBase[] }>("knowledge-bases");
   const [d, setD] = useState<Draft>(() => toDraft(agent));
   const [busy, setBusy] = useState(false);
-  const maxGreeting = options.data?.greeting_max_chars ?? 100;
+  const maxGreeting = options.data?.greeting_max_chars ?? 130;
 
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setD((x) => ({ ...x, [k]: v }));
   const setField = (i: number, patch: Partial<Draft["fields"][number]>) =>
@@ -295,11 +295,13 @@ export function AgentForm({ agent }: { agent?: Agent }) {
             </div>
             <Input
               id="greeting"
-              placeholder="I'm calling from Star Homes about the flat you enquired about. Is now a good time?"
+              placeholder="Hi {name}, I'm Riya from Star Homes, calling about the flat you enquired about. Is now a good time?"
               value={d.greeting}
               onChange={(e) => set("greeting", e.target.value)}
             />
-            <p className="text-xs text-muted-foreground">Follows the fixed opening line: &ldquo;Hi, I&apos;m an AI assistant, and this call is recorded.&rdquo;</p>
+            <p className="text-xs text-muted-foreground">
+              Plays after the fixed notice &ldquo;This is an AI assistant, and this call is recorded.&rdquo; (same neutral voice on every agent). Write <code>{"{name}"}</code> for the lead&apos;s name; it becomes &ldquo;there&rdquo; when the name is unknown.
+            </p>
           </div>
         </CardContent>
       </Card>
