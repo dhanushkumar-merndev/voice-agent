@@ -65,7 +65,9 @@ impl SarvamStt {
         };
         format!(
             "{}?model={}&language_code={}&encoding=mulaw&sample_rate=8000&endpointing=manual&stream_type=fast",
-            self.config.url, self.config.model, language
+            self.config.url,
+            options.model.as_deref().unwrap_or(&self.config.model),
+            language
         )
     }
 }
@@ -291,11 +293,15 @@ mod tests {
             api_key: "k".into(),
         });
         assert!(stt
-            .url(&SttOptions { language: None })
+            .url(&SttOptions {
+                language: None,
+                model: None,
+            })
             .contains("language_code=auto"));
         assert!(stt
             .url(&SttOptions {
-                language: Some("od-IN".into())
+                language: Some("od-IN".into()),
+                model: None,
             })
             .contains("language_code=or-IN"));
         assert!(stt

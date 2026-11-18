@@ -78,6 +78,10 @@ pub struct Agent {
     pub voice: Option<String>,
     /// TTS model `voice` belongs to; `None` uses each language's own model.
     pub tts_model: Option<String>,
+    /// Speech-to-text model; `None` = the platform default.
+    pub stt_model: Option<String>,
+    /// AI model for replies; `None` = the platform default.
+    pub llm_model: Option<String>,
     /// Lets the agent check and book appointments.
     pub booking: bool,
     /// Call length cap.
@@ -123,6 +127,12 @@ pub struct AgentInput {
     /// `voice`, it is looked up in the catalog.
     #[serde(default)]
     pub tts_model: Option<String>,
+    /// Speech-to-text model (an enabled one); left out = platform default.
+    #[serde(default)]
+    pub stt_model: Option<String>,
+    /// AI model for replies (an enabled one); left out = platform default.
+    #[serde(default)]
+    pub llm_model: Option<String>,
     /// Appointment booking on or off.
     #[serde(default)]
     pub booking: bool,
@@ -188,11 +198,19 @@ pub async fn validate(
     input.language = Some(language.to_owned());
     input.tts_model = check_voice(
         &state.voices.get(),
-        &state.assets.pricing,
+        &state.pricing(),
         language,
         input.voice.as_deref(),
         input.tts_model.take(),
     )?;
+    let catalog = state.catalog();
+    let pick = |m: Option<String>| m.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+    input.stt_model = pick(input.stt_model.take());
+    input.llm_model = pick(input.llm_model.take());
+    use super::catalog::Kind;
+    catalog.check(Kind::Stt, input.stt_model.as_deref())?;
+    catalog.check(Kind::Llm, input.llm_model.as_deref())?;
+    catalog.check(Kind::Tts, input.tts_model.as_deref())?;
     if input
         .max_duration_secs
         .is_some_and(|d| !(10..=3600).contains(&d))

@@ -51,7 +51,7 @@ pub async fn preview(
     let model = catalog
         .models
         .get(&req.model)
-        .filter(|_| state.assets.pricing.tts.contains_key(&req.model))
+        .filter(|_| state.pricing().tts.contains_key(&req.model))
         .ok_or_else(|| AppError::bad_request(format!("unknown `model` `{}`", req.model)))?;
     let langs = model.speaker_languages(&req.voice).ok_or_else(|| {
         AppError::bad_request(format!("`{}` is not a {} voice", req.voice, req.model))

@@ -418,7 +418,7 @@ async fn transcribe(
     }
     let config = providers::sarvam::SarvamBatchSttConfig {
         url: state.config.sarvam.stt_rest_url.clone(),
-        model: state.config.sarvam.stt_rest_model.clone(),
+        model: state.catalog().defaults.stt.clone(),
         api_key: key.expose().to_owned(),
         // The menu's language: callers mostly answer in it.
         language: Some(language.to_owned()).filter(|l| !l.is_empty()),
@@ -437,7 +437,7 @@ async fn transcribe(
             Err(e) => tracing::warn!(%call, error = %e, "voicemail transcription failed"),
         }
     }
-    let cost = state.assets.pricing.stt_cost(billed);
+    let cost = state.pricing().stt_cost(billed);
     if cost > 0.0 {
         postcall::record_cost("stt", "stt_voicemail", cost);
         let _ = postcall::add_cost(state, call, "stt_voicemail", cost).await;

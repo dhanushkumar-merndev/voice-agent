@@ -587,7 +587,7 @@ impl VoiceCatalog {
 }
 
 /// Provider rates from `pricing.toml`, in ₹ excluding GST.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pricing {
     /// Speech-to-text rate.
@@ -602,7 +602,7 @@ pub struct Pricing {
 }
 
 /// Fixed phone line costs.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TelephonyRate {
     /// Monthly rent of the caller ID number(s), ₹ excluding GST.
@@ -646,7 +646,7 @@ impl TelephonyRate {
 }
 
 /// Speech-to-text rate.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SttRate {
     /// ₹ per minute of billed audio (billed per second).
@@ -654,7 +654,7 @@ pub struct SttRate {
 }
 
 /// TTS rate for one model.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TtsRate {
     /// ₹ per 1,000 characters.
@@ -662,7 +662,7 @@ pub struct TtsRate {
 }
 
 /// LLM rate for one model, ₹ per million tokens.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmRate {
     /// Uncached input tokens.
@@ -888,9 +888,9 @@ mod tests {
             cached_prompt_tokens: 400_000,
             completion_tokens: 100_000,
         };
-        // 600k * 15 + 400k * 5 + 100k * 60 = 9 + 2 + 6 = ₹17
+        // 600k * 10 + 400k * 0.25 + 100k * 25 = 6 + 0.1 + 2.5 = ₹8.6
         let cost = p.llm_cost("sarvam-105b-conversations", usage).unwrap();
-        assert!((cost - 17.0).abs() < 1e-9);
+        assert!((cost - 8.6).abs() < 1e-9);
         assert!(p.llm_cost("unknown-model", usage).is_none());
     }
 }

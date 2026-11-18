@@ -59,6 +59,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+toml.workspace = true
 testcontainers.workspace = true
 tokio-tungstenite.workspace = true
 uuid.workspace = true

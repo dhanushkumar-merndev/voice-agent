@@ -958,6 +958,7 @@ impl Actor {
     fn stt_options(&self) -> SttOptions {
         SttOptions {
             language: self.p.fixed_language.clone(),
+            model: self.p.stt_model.clone(),
         }
     }
 
@@ -1526,7 +1527,11 @@ impl Actor {
                 .llm_primary
                 .clone()
                 .unwrap_or_else(|| self.s.llm_primary.clone()),
-            fallback: self.s.llm_fallback.clone(),
+            fallback: self
+                .p
+                .llm_fallback
+                .clone()
+                .unwrap_or_else(|| self.s.llm_fallback.clone()),
             first_token_timeout: self.s.llm_first_token_timeout,
             hedge_after: self.s.llm_hedge_after,
             max_tokens: self.s.llm_max_tokens,

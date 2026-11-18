@@ -72,6 +72,10 @@ pub struct CallParams {
     pub voice_override: Option<String>,
     /// Per-call live LLM (replaces `LLM_MODEL` for this call).
     pub llm_primary: Option<LlmEndpoint>,
+    /// Per-call backup LLM (replaces `LLM_FALLBACK_MODEL` for this call).
+    pub llm_fallback: Option<LlmEndpoint>,
+    /// Per-call speech-to-text model; `None` = the configured one.
+    pub stt_model: Option<String>,
     /// Per-call TTS model override (e.g. `bulbul:v3`); used with
     /// `voice_override`, whose speaker then stays across language switches.
     pub tts_model: Option<String>,

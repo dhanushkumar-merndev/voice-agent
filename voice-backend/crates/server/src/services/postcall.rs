@@ -211,7 +211,7 @@ async fn retranscribe(state: &AppState, call: CallId, clips: Vec<(i32, bytes::By
     }
     let config = providers::sarvam::SarvamBatchSttConfig {
         url: state.config.sarvam.stt_rest_url.clone(),
-        model: state.config.sarvam.stt_rest_model.clone(),
+        model: state.catalog().defaults.stt.clone(),
         api_key: key.expose().to_owned(),
         // Callers switch languages; each turn is detected on its own.
         language: None,
@@ -264,7 +264,7 @@ async fn retranscribe(state: &AppState, call: CallId, clips: Vec<(i32, bytes::By
             }
         }
     }
-    let cost = state.assets.pricing.stt_cost(billed);
+    let cost = state.pricing().stt_cost(billed);
     if cost > 0.0 {
         record_cost("stt", "stt_retranscribe", cost);
         if let Err(e) = add_cost(state, call, "stt_retranscribe", cost).await {
@@ -275,7 +275,7 @@ async fn retranscribe(state: &AppState, call: CallId, clips: Vec<(i32, bytes::By
 }
 
 async fn persist(state: &AppState, slot: &CallSlot, o: &CallOutcome) -> Result<(), AppError> {
-    let pricing = &state.assets.pricing;
+    let pricing = &state.pricing();
     let stt_cost = pricing.stt_cost(o.stt_seconds);
     record_cost("stt", "stt", stt_cost);
     let (mut tts_cost, mut llm_cost) = (0.0, 0.0);
@@ -472,8 +472,11 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
         system.push_str(&agents::custom_instructions(&fields));
     }
     let endpoint = LlmEndpoint {
-        url: state.config.llm.primary_url(),
-        model: state.config.llm.extract_model.clone(),
+        url: state
+            .config
+            .llm
+            .url_for(&state.catalog().defaults.llm_extract),
+        model: state.catalog().defaults.llm_extract.clone(),
     };
     let mut request = ChatRequest {
         messages: vec![
@@ -496,11 +499,7 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
         }
         match state.providers().llm.complete(&endpoint, &request).await {
             Ok(completion) => {
-                if let Some(c) = state
-                    .assets
-                    .pricing
-                    .llm_cost(&endpoint.model, completion.usage)
-                {
+                if let Some(c) = state.pricing().llm_cost(&endpoint.model, completion.usage) {
                     record_cost("llm_extract", &endpoint.model, c);
                     add_cost(state, call, "extraction", c).await?;
                 }
@@ -789,7 +788,7 @@ async fn plivo_cost(
         else {
             continue;
         };
-        let rates = &state.assets.pricing.telephony;
+        let rates = &state.pricing().telephony;
         let rate = detail
             .total_rate
             .as_deref()

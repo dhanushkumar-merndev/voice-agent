@@ -502,7 +502,7 @@ impl LiveTranscript {
         let config = state.sarvam_key().filter(|_| real).map(|key| {
             providers::sarvam::SarvamBatchSttConfig {
                 url: state.config.sarvam.stt_rest_url.clone(),
-                model: state.config.sarvam.stt_rest_model.clone(),
+                model: state.catalog().defaults.stt.clone(),
                 api_key: key.expose().to_owned(),
                 language: None,
                 keyterms: Vec::new(),
@@ -632,7 +632,7 @@ async fn staff_after_call(
     };
     drop(live.tx);
     let (turns, billed) = live.worker.await.unwrap_or((0, 0.0));
-    let cost = state.assets.pricing.stt_cost(billed);
+    let cost = state.pricing().stt_cost(billed);
     if cost > 0.0 {
         postcall::record_cost("stt", "stt_staff", cost);
         let _ = postcall::add_cost(state, call, "stt_staff", cost).await;

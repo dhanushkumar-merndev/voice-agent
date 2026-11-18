@@ -1,6 +1,7 @@
 # Sarvam pay-as-you-go rates in ₹, excluding GST.
-# Source: https://docs.sarvam.ai/api/getting-started/pricing (checked 2026-10-28).
-# Update these when your plan changes (Pro/Growth have lower STT/TTS rates).
+# Source: https://docs.sarvam.ai/api/getting-started/pricing (checked 2026-11-18).
+# These are the defaults: the platform admin can change any of them in the
+# dashboard (AI & telephony), which wins over this file for new calls.
 
 [stt]
 inr_per_minute = 0.49
@@ -11,32 +12,47 @@ inr_per_1k_chars = 1.00
 [tts."bulbul:v3"]
 inr_per_1k_chars = 3.00
 
+# Sarvam 105B models: introductory pricing on 2026-11-18.
 [llm."sarvam-105b-conversations"]
-input_per_1m = 15.0
-cached_input_per_1m = 5.0
-output_per_1m = 60.0
+input_per_1m = 10.0
+cached_input_per_1m = 0.25
+output_per_1m = 25.0
 
 [llm."sarvam-105b"]
-input_per_1m = 15.0
-cached_input_per_1m = 5.0
-output_per_1m = 60.0
+input_per_1m = 10.0
+cached_input_per_1m = 0.25
+output_per_1m = 25.0
 
 [llm."gemma4"]
 input_per_1m = 35.0
 cached_input_per_1m = 10.0
 output_per_1m = 90.0
 
-# On Sarvam /v2 (sarvam.ai/api-pricing, 2026-10-29). mimo-v2.6-flash is
-# not available to this account (404), so it was removed.
+# On Sarvam /v2. mimo-v2.6-flash is not available to this account (404).
 [llm."glm5.3-flash"]
 input_per_1m = 13.5
 cached_input_per_1m = 2.5
 output_per_1m = 45.0
 
+[llm."glm5.3"]
+input_per_1m = 126.0
+cached_input_per_1m = 20.0
+output_per_1m = 390.0
+
+[llm."deepseekv4.1-flash-1017"]
+input_per_1m = 14.0
+cached_input_per_1m = 0.25
+output_per_1m = 55.0
+
+[llm."deepseekv4.1-flash-1017-interactive"]
+input_per_1m = 25.0
+cached_input_per_1m = 0.5
+output_per_1m = 105.0
+
 # Phone line. Each call's own charge (per-minute rate x billed seconds) is
 # read from Plivo's call record after hangup, so only fixed costs go here.
 [telephony]
-number_rental_inr_per_month = 200.0   # one 080 number; add more if you rent more
+number_rental_inr_per_month = 200.0   # per number, per month
 gst_percent = 18.0                    # applied on top of every rate in this file
 # Plivo's call records report charges in US dollars (e.g. $0.00475/min to
 # Indian mobiles), so they are converted at this rate. Check your Plivo

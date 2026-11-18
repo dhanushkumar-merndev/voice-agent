@@ -127,6 +127,8 @@ fn params() -> CallParams {
         voice_override: None,
         tts_model: None,
         llm_primary: None,
+        llm_fallback: None,
+        stt_model: None,
         greeting_text: "Hello, this is an AI assistant. Am I speaking with Ravi?".into(),
         disclosure_text: String::new(),
         disclosure_audio: None,

@@ -12,7 +12,7 @@ use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use common::{
-    assets::{Pricing, Voice},
+    assets::Voice,
     ids::{TenantId, DEFAULT_TENANT},
     storage::Storage,
     AppError, ErrorCode,
@@ -37,7 +37,6 @@ pub struct LineCache {
     db: PgPool,
     storage: Storage,
     live: Arc<super::live::Live>,
-    pricing: Pricing,
 }
 
 impl std::fmt::Debug for LineCache {
@@ -61,12 +60,7 @@ pub fn key(voice: &Voice, text: &str) -> String {
 
 impl LineCache {
     /// Creates the cache.
-    pub fn new(
-        db: PgPool,
-        storage: Storage,
-        live: Arc<super::live::Live>,
-        pricing: Pricing,
-    ) -> Self {
+    pub fn new(db: PgPool, storage: Storage, live: Arc<super::live::Live>) -> Self {
         Self {
             memory: Cache::builder()
                 .weigher(|_k: &String, v: &Bytes| u32::try_from(v.len()).unwrap_or(u32::MAX))
@@ -75,7 +69,6 @@ impl LineCache {
             db,
             storage,
             live,
-            pricing,
         }
     }
 
@@ -144,6 +137,8 @@ impl LineCache {
             .map_err(|e| AppError::new(ErrorCode::ProviderError, format!("tts failed: {e}")))?;
         // Billed even if storing fails below: the synthesis happened.
         let cost = self
+            .live
+            .catalog()
             .pricing
             .tts_cost(&voice.model, text.chars().count() as u64)
             .unwrap_or(0.0);

@@ -181,7 +181,7 @@ async fn fresh_stats(state: &AppState, p: &Principal, days: i64) -> ApiResult<Va
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
-    let gst = 1.0 + state.assets.pricing.telephony.gst_percent / 100.0;
+    let gst = 1.0 + state.pricing().telephony.gst_percent / 100.0;
     // What calls really cost is the platform's business; organisations see charges.
     let platform = p.is_platform();
     let series: Vec<Value> = (0..days)
@@ -299,13 +299,13 @@ async fn fresh_stats(state: &AppState, p: &Principal, days: i64) -> ApiResult<Va
     // Per-call figures use call spend only; the total includes off-call spend.
     let calls_excl = t.ai + t.telephony;
     let excl = calls_excl + other.total;
-    let rental = state.assets.pricing.telephony.number_rental_inr_per_month;
+    let rental = state.pricing().telephony.number_rental_inr_per_month;
     let mut out = json!({
         "currency": "INR",
         "from": first,
         "to": today,
         "days": days,
-        "gst_percent": state.assets.pricing.telephony.gst_percent,
+        "gst_percent": state.pricing().telephony.gst_percent,
         "totals": {
             "calls": t.calls,
             "answered": t.answered,
@@ -406,9 +406,10 @@ pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value>
         })
         .collect();
     languages.sort_by(|x, y| x["code"].as_str().cmp(&y["code"].as_str()));
-    let mut llm_models: Vec<&String> = a.pricing.llm.keys().collect();
+    let pricing = state.pricing();
+    let mut llm_models: Vec<&String> = pricing.llm.keys().collect();
     llm_models.sort();
-    let mut tts_models: Vec<&String> = a.pricing.tts.keys().collect();
+    let mut tts_models: Vec<&String> = pricing.tts.keys().collect();
     tts_models.sort();
     // The voice picker: every model with a rate, newest first.
     let catalog = state.voices.get();
@@ -416,7 +417,7 @@ pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value>
         .models
         .iter()
         .filter_map(|(name, m)| {
-            let rate = a.pricing.tts.get(name)?;
+            let rate = pricing.tts.get(name)?;
             Some(json!({
                 "model": name,
                 "label": m.label,

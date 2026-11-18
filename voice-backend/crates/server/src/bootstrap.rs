@@ -192,15 +192,20 @@ pub async fn build_state(
         }
     };
     let keys = crate::services::live::Keys::resolve(&config, &saved);
-    let live = Arc::new(crate::services::live::Live::new(&config, &http, keys));
+    let settings = match crate::services::catalog::load(&db).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "could not read provider settings; using pricing.toml");
+            Default::default()
+        }
+    };
+    let catalog = crate::services::catalog::Catalog::build(&assets.pricing, &config, settings);
+    let live = Arc::new(crate::services::live::Live::new(
+        &config, &http, keys, catalog,
+    ));
     let vad = vad_pool(&config);
     let kb = KbService::new(db.clone(), embedder(&config).await);
-    let lines = Arc::new(LineCache::new(
-        db.clone(),
-        storage.clone(),
-        live.clone(),
-        assets.pricing.clone(),
-    ));
+    let lines = Arc::new(LineCache::new(db.clone(), storage.clone(), live.clone()));
     let per_minute = NonZeroU32::new(config.limits.calls_per_minute).unwrap_or(NonZeroU32::MIN);
     let limits = Arc::new(crate::services::ratelimit::RateLimits::new(
         config.limits.api_per_minute,

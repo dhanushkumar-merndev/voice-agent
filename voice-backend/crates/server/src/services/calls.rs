@@ -377,15 +377,10 @@ pub(crate) async fn prepare_ai(
             "give an `agent_id`, a `persona` or a `system_prompt`",
         ));
     }
+    let pricing = state.pricing();
     if let Some(model) = &req.llm_model {
-        if !state.assets.pricing.llm.contains_key(model) {
-            let mut known: Vec<&str> = state
-                .assets
-                .pricing
-                .llm
-                .keys()
-                .map(String::as_str)
-                .collect();
+        if !pricing.llm.contains_key(model) {
+            let mut known: Vec<&str> = pricing.llm.keys().map(String::as_str).collect();
             known.sort_unstable();
             return Err(AppError::bad_request(format!(
                 "unknown `llm_model` `{model}`; available: {}",
@@ -394,14 +389,8 @@ pub(crate) async fn prepare_ai(
         }
     }
     if let Some(model) = &req.tts_model {
-        if !state.assets.pricing.tts.contains_key(model) {
-            let mut known: Vec<&str> = state
-                .assets
-                .pricing
-                .tts
-                .keys()
-                .map(String::as_str)
-                .collect();
+        if !pricing.tts.contains_key(model) {
+            let mut known: Vec<&str> = pricing.tts.keys().map(String::as_str).collect();
             known.sort_unstable();
             return Err(AppError::bad_request(format!(
                 "unknown `tts_model` `{model}`; available: {}",
@@ -610,6 +599,22 @@ pub(crate) async fn prepare_ai(
             .join("\n")
     });
 
+    // Models: the per-call choice (platform only), then the agent's, then
+    // the platform default (all live, so the admin's changes apply).
+    let catalog = state.catalog();
+    let llm_model = req
+        .llm_model
+        .clone()
+        .or_else(|| agent.as_ref().and_then(|a| a.llm_model.clone()))
+        .unwrap_or_else(|| catalog.defaults.llm.clone());
+    let stt_model = agent
+        .as_ref()
+        .and_then(|a| a.stt_model.clone())
+        .unwrap_or_else(|| catalog.defaults.stt.clone());
+    let endpoint = |m: &str| providers::llm::LlmEndpoint {
+        url: cfg.llm.url_for(m),
+        model: m.to_owned(),
+    };
     let params = CallParams {
         call_id: call_id.to_string(),
         lead_name: if inbound && req.lead_name.trim().is_empty() {
@@ -635,10 +640,9 @@ pub(crate) async fn prepare_ai(
         initial_language,
         voice_override: req.voice.clone(),
         tts_model: req.tts_model.clone(),
-        llm_primary: req.llm_model.as_ref().map(|m| providers::llm::LlmEndpoint {
-            url: cfg.llm.url_for(m),
-            model: m.clone(),
-        }),
+        llm_primary: Some(endpoint(&llm_model)),
+        llm_fallback: Some(endpoint(&catalog.defaults.llm_fallback)),
+        stt_model: Some(stt_model),
         greeting_text: greeting_text.clone(),
         disclosure_text: lines.disclosure.clone(),
         disclosure_audio,
@@ -834,7 +838,8 @@ pub async fn prewarm(state: AppState, slot: Arc<CallSlot>) {
     }
     let (stt, tts_a, tts_b, _) = tokio::join!(
         p.stt.open(SttOptions {
-            language: params.fixed_language.clone()
+            language: params.fixed_language.clone(),
+            model: params.stt_model.clone(),
         }),
         p.tts.open(&voice),
         p.tts.open(&voice),

@@ -16,6 +16,8 @@ use crate::ProviderError;
 pub struct SttOptions {
     /// BCP-47 code, or `None` for automatic language detection.
     pub language: Option<String>,
+    /// Model; `None` = the provider's configured one.
+    pub model: Option<String>,
 }
 
 /// Commands to an open session.

@@ -91,8 +91,11 @@ pub async fn edit(
         )));
     }
     let endpoint = LlmEndpoint {
-        url: state.config.llm.primary_url(),
-        model: state.config.llm.extract_model.clone(),
+        url: state
+            .config
+            .llm
+            .url_for(&state.catalog().defaults.llm_extract),
+        model: state.catalog().defaults.llm_extract.clone(),
     };
     // Room for the whole prompt again (about 3 bytes a token) plus the summary.
     let max_tokens = u32::try_from(prompt.len() / 2 + 600)
@@ -124,8 +127,7 @@ pub async fn edit(
     .map_err(|_| AppError::Internal("the AI took too long; try a smaller change".into()))?
     .map_err(|e| AppError::Internal(format!("the AI is unavailable: {e}")))?;
     let cost_inr = state
-        .assets
-        .pricing
+        .pricing()
         .llm_cost(&endpoint.model, completion.usage)
         .unwrap_or(0.0);
     // Billed whatever happens next: the model already answered.

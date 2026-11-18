@@ -540,8 +540,11 @@ pub async fn review(
         MISTAKE_KINDS.join(", ")
     );
     let endpoint = LlmEndpoint {
-        url: state.config.llm.primary_url(),
-        model: state.config.llm.extract_model.clone(),
+        url: state
+            .config
+            .llm
+            .url_for(&state.catalog().defaults.llm_extract),
+        model: state.catalog().defaults.llm_extract.clone(),
     };
     let mut request = ChatRequest {
         messages: vec![
@@ -562,11 +565,7 @@ pub async fn review(
         }
         match state.providers().llm.complete(&endpoint, &request).await {
             Ok(completion) => {
-                if let Some(c) = state
-                    .assets
-                    .pricing
-                    .llm_cost(&endpoint.model, completion.usage)
-                {
+                if let Some(c) = state.pricing().llm_cost(&endpoint.model, completion.usage) {
                     record_cost("llm_review", &endpoint.model, c);
                     add_cost(state, call, "review", c).await?;
                 }

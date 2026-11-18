@@ -233,8 +233,11 @@ async fn ask(
     max_tokens: u32,
 ) -> Result<(String, f64), AppError> {
     let endpoint = LlmEndpoint {
-        url: state.config.llm.primary_url(),
-        model: state.config.llm.extract_model.clone(),
+        url: state
+            .config
+            .llm
+            .url_for(&state.catalog().defaults.llm_extract),
+        model: state.catalog().defaults.llm_extract.clone(),
     };
     let request = ChatRequest {
         messages: vec![
@@ -255,8 +258,7 @@ async fn ask(
     .map_err(|_| AppError::Internal("the AI took too long".into()))?
     .map_err(|e| AppError::Internal(format!("the AI is unavailable: {e}")))?;
     let cost = state
-        .assets
-        .pricing
+        .pricing()
         .llm_cost(&endpoint.model, completion.usage)
         .unwrap_or(0.0);
     spend::record(

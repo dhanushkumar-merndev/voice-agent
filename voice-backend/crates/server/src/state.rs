@@ -100,6 +100,16 @@ impl AppState {
         self.live.plivo()
     }
 
+    /// Provider prices in use (pricing.toml with the admin's changes).
+    pub fn pricing(&self) -> Arc<common::assets::Pricing> {
+        self.live.catalog().pricing.clone()
+    }
+
+    /// Prices and models in use.
+    pub fn catalog(&self) -> Arc<crate::services::catalog::Catalog> {
+        self.live.catalog()
+    }
+
     /// The Sarvam key in use, if any.
     pub fn sarvam_key(&self) -> Option<common::secret::Secret> {
         self.live.keys().sarvam

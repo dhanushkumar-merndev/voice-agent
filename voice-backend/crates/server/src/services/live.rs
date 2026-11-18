@@ -15,6 +15,9 @@ use common::{secret::Secret, Config};
 use serde::Serialize;
 use telephony::PlivoClient;
 
+use std::sync::Arc;
+
+use super::catalog::Catalog;
 use crate::state::Providers;
 
 /// After the Plivo token changes, webhooks signed with the old one are
@@ -101,6 +104,7 @@ struct Inner {
     providers: Providers,
     plivo: Option<PlivoClient>,
     keys: Keys,
+    catalog: Arc<Catalog>,
 }
 
 /// The swappable part of the state.
@@ -128,7 +132,7 @@ fn plivo_client(config: &Config, http: &reqwest::Client, keys: &Keys) -> Option<
 
 impl Live {
     /// Builds the clients for `keys`.
-    pub fn new(config: &Config, http: &reqwest::Client, keys: Keys) -> Self {
+    pub fn new(config: &Config, http: &reqwest::Client, keys: Keys, catalog: Catalog) -> Self {
         let providers = crate::bootstrap::providers(config, http, keys.sarvam.as_ref());
         let plivo = plivo_client(config, http, &keys);
         Self {
@@ -136,7 +140,21 @@ impl Live {
                 providers,
                 plivo,
                 keys,
+                catalog: Arc::new(catalog),
             }),
+        }
+    }
+
+    /// Prices and models in use.
+    pub fn catalog(&self) -> Arc<Catalog> {
+        self.read(|i| i.catalog.clone())
+    }
+
+    /// Replaces prices and models.
+    pub fn set_catalog(&self, catalog: Catalog) {
+        match self.inner.write() {
+            Ok(mut g) => g.catalog = Arc::new(catalog),
+            Err(e) => e.into_inner().catalog = Arc::new(catalog),
         }
     }
 
@@ -234,7 +252,15 @@ mod tests {
             ]);
             Keys::resolve(&c, &saved)
         };
-        let live = Live::new(&c, &http, with("one"));
+        let pricing: common::assets::Pricing = toml::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/pricing.toml"),
+            )
+            .unwrap_or_default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let catalog = Catalog::build(&pricing, &c, Default::default());
+        let live = Live::new(&c, &http, with("one"), catalog);
         assert!(live.plivo().is_some());
         live.apply(&c, &http, with("two"));
         let tokens: Vec<String> = live

@@ -411,7 +411,7 @@ pub async fn get_call(
         .is_some_and(|r| r <= i16::from(crate::services::conduct::FLAG_AT)));
     // What the call really cost (providers, Plivo) is the platform's business.
     if p.is_platform() {
-        out["cost"] = cost_json(&call, state.assets.pricing.telephony.gst_percent);
+        out["cost"] = cost_json(&call, state.pricing().telephony.gst_percent);
         out["cost_inr"] = json!(inr(call.cost_inr + call.telephony_cost_inr.unwrap_or(0.0)));
         // Raw provider errors can mention the platform's own account.
         out["error_detail"] = json!(call.error_detail);
@@ -511,7 +511,7 @@ pub async fn list_calls(
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
-    let gst = 1.0 + state.assets.pricing.telephony.gst_percent / 100.0;
+    let gst = 1.0 + state.pricing().telephony.gst_percent / 100.0;
     let platform = p.is_platform();
     let total = rows.first().map_or(0, |r| r.total);
     Ok(Json(json!({
@@ -640,7 +640,7 @@ pub async fn cost_summary(
         first,
     )
     .await?;
-    let rates = &state.assets.pricing.telephony;
+    let rates = &state.pricing().telephony;
     let rental = rates.number_rental_inr_per_month;
     let total = t.ai + t.telephony + rental + other.total;
     let gst = rates.gst_percent;
