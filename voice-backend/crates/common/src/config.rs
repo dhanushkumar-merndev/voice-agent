@@ -564,7 +564,7 @@ impl Config {
                 barge_in_talk_ms: env.parse_or("BARGE_IN_TALK_MS", 2000),
                 eager_llm: env.flag_or("EAGER_LLM", false),
                 silence_reprompt_secs: env.parse_or("SILENCE_REPROMPT_SECS", 5),
-                ack_wait_ms: env.parse_or("ACK_WAIT_MS", 2000),
+                ack_wait_ms: env.parse_or("ACK_WAIT_MS", 800),
                 late_reply_ms: env.parse_or("LATE_REPLY_MS", 2000),
                 default_max_duration_secs: env.parse_or("DEFAULT_MAX_DURATION_SECS", 300),
                 max_spoken_chars_per_turn: env.parse_or("MAX_SPOKEN_CHARS_PER_TURN", 220),
@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(cfg.llm.max_tokens_live, 200);
         assert_eq!(cfg.pipeline.max_spoken_chars_per_turn, 220);
         assert_eq!(cfg.pipeline.barge_in_talk_ms, 2000);
-        assert_eq!(cfg.pipeline.ack_wait_ms, 2000);
+        assert_eq!(cfg.pipeline.ack_wait_ms, 800);
         assert_eq!(cfg.pipeline.late_reply_ms, 2000);
         assert_eq!(cfg.pipeline.max_sentences_per_turn, 3);
         assert_eq!(cfg.sarvam.stt_model, "saaras:v4");

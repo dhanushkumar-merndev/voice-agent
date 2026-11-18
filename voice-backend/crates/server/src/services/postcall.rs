@@ -160,6 +160,35 @@ fn caller_clips(outcome: &CallOutcome) -> Vec<(i32, bytes::Bytes)> {
         .collect()
 }
 
+/// `true` when `text` is nothing but hint names: what the batch STT
+/// returns for a clip of noise, not something the caller said.
+fn only_keyterms(text: &str, keyterms: &[String]) -> bool {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut rest = norm(text);
+    if rest.is_empty() {
+        return false;
+    }
+    let mut terms: Vec<String> = keyterms
+        .iter()
+        .map(|k| norm(k))
+        .filter(|k| !k.is_empty())
+        .collect();
+    terms.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    for t in &terms {
+        rest = rest.replace(t.as_str(), " ");
+    }
+    rest.split_whitespace()
+        .all(|w| matches!(w, "and" | "the" | "team"))
+}
+
 /// Re-transcribes caller turns with the batch STT (more accurate than the
 /// realtime stream) and replaces the stored text, keeping the live text in
 /// `live_text`. Failures keep the live text.
@@ -201,7 +230,9 @@ async fn retranscribe(state: &AppState, call: CallId, clips: Vec<(i32, bytes::By
             Ok(r) => {
                 billed += seconds;
                 let text = r.transcript.trim();
-                if text.is_empty() {
+                if text.is_empty() || only_keyterms(text, &config.keyterms) {
+                    // Noise comes back as one of the hint names ("Star
+                    // Growth Hub team"): keep what was heard live.
                     continue;
                 }
                 let updated = sqlx::query(
@@ -796,6 +827,19 @@ pub async fn store_recording(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noise_read_as_hint_names_is_not_kept() {
+        let terms = [
+            "Star Growth Hub".to_owned(),
+            "Default organisation".to_owned(),
+            "Dhanush".to_owned(),
+        ];
+        assert!(only_keyterms("Star Growth Hub team.", &terms));
+        assert!(only_keyterms("Default organisation.", &terms));
+        assert!(!only_keyterms("My name is Dhanush.", &terms));
+        assert!(!only_keyterms("So I am from Bangalore.", &terms));
+    }
 
     fn call(detected: Option<&str>, caller: &[(&str, Option<&str>)]) -> CallOutcome {
         let turns = caller

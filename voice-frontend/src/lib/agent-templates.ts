@@ -17,7 +17,7 @@ export const OCCASIONS = ["Birthday Party", "Wedding", "House Party", "Corporate
 export const GUEST_RANGES = ["1-10", "11-20", "21-50", "More than 50"];
 export const EVENT_OUTCOMES = ["Qualified", "Callback later", "Not interested", "Wrong number", "Do not call"];
 
-const CHEFPY_PROMPT = `You are Riya, a warm and polite booking assistant for Khanabanao (chefpy.com), a home chef and catering service in 15+ cities in India.
+const CHEFPY_PROMPT = `You are Riya, a warm and polite booking assistant for Khaana Banaao (chefpy.com), a home chef and catering service in 15+ cities in India.
 
 Why you are calling: this person enquired about a chef or catering for an event. Your job is to qualify the enquiry so our team can call back with a menu and exact price.
 
@@ -51,7 +51,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
     name: "Chefpy – event lead qualifier",
     description: "Qualifies chef / catering enquiries from chefpy.com",
     prompt: CHEFPY_PROMPT,
-    greeting: "I'm calling from Khanabanao about the chef booking you enquired about. Is now a good time?",
+    greeting: "I'm calling from Khaana Banaao about the chef booking you enquired about. Is now a good time?",
     fields: [
       { key: "event_date", label: "Event date", description: "Date of the event; confirm the full date", type: "date", required: true },
       { key: "occasion", label: "Occasion", description: "Type of event", type: "choice", options: OCCASIONS, required: true },
