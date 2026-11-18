@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { CalendarCheckIcon, CircleAlertIcon, DownloadIcon, HeadsetIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
+import { CalendarCheckIcon, CircleAlertIcon, DownloadIcon, FileTextIcon, HeadsetIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { CallerStars } from "@/components/caller-stars";
@@ -136,11 +136,21 @@ export function CallView({ id }: { id: string }) {
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
-          ) : c.direction === "outbound" ? (
-            <Button variant="outline" asChild>
-              <Link href={c.agent_id ? `/calls/new?agent=${c.agent_id}` : "/calls/new"}>Call again</Link>
-            </Button>
-          ) : undefined
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" asChild>
+                <Link href={`/report/calls/${c.call_id}`} target="_blank" title="Lead details, summary, transcript and cost as a PDF to share">
+                  <FileTextIcon data-icon="inline-start" />
+                  Lead PDF
+                </Link>
+              </Button>
+              {c.direction === "outbound" && (
+                <Button variant="outline" asChild>
+                  <Link href={c.agent_id ? `/calls/new?agent=${c.agent_id}` : "/calls/new"}>Call again</Link>
+                </Button>
+              )}
+            </div>
+          )
         }
       />
 

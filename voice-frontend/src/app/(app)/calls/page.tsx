@@ -118,6 +118,7 @@ export default function CallsPage() {
                   <TableHead className="pl-4">Status</TableHead>
                   <TableHead>Customer</TableHead>
                   <TableHead className="hidden md:table-cell">Handled by</TableHead>
+                  <TableHead className="hidden md:table-cell">Caller behaviour</TableHead>
                   <TableHead className="hidden lg:table-cell">Language</TableHead>
                   <TableHead>Interest</TableHead>
                   <TableHead className="text-right">Length</TableHead>
@@ -130,10 +131,7 @@ export default function CallsPage() {
                 {calls.data.calls.map((c) => (
                   <TableRow key={c.call_id} className="cursor-pointer" onClick={() => router.push(`/calls/${c.call_id}`)}>
                     <TableCell className="pl-4">
-                      <div className="flex flex-col items-start gap-1">
-                        <StatusBadge status={c.status} live={c.in_progress} />
-                        <CallerStars rating={c.caller_rating} reason={c.caller_rating_reason} />
-                      </div>
+                      <StatusBadge status={c.status} live={c.in_progress} />
                     </TableCell>
                     <TableCell>
                       <Link href={`/calls/${c.call_id}`} className="inline-flex items-center gap-1.5 font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
@@ -156,6 +154,13 @@ export default function CallsPage() {
                         (c.staff_name ?? "Staff")
                       ) : (
                         (c.agent_name ?? <span className="text-muted-foreground">—</span>)
+                      )}
+                    </TableCell>
+                    <TableCell className="hidden md:table-cell">
+                      {c.caller_rating ? (
+                        <CallerStars rating={c.caller_rating} reason={c.caller_rating_reason} />
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
                       )}
                     </TableCell>
                     <TableCell className="hidden lg:table-cell">{languageName(c.detected_language ?? c.language)}</TableCell>

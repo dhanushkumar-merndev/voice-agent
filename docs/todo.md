@@ -1,5 +1,30 @@
 # To do
 
+## Next (asked 2026-11-18)
+
+- [x] **Lead report PDF**: one shareable PDF per call/lead, made in the
+      browser: lead details, AI summary, transcript, cost (each optional).
+- [ ] **Audio download link in the PDF** (in progress): signed link that
+      expires (default 1 day, org admin sets it in Settings, or turns it off).
+- [ ] **Provider settings, models, rates, numbers** (plan in progress):
+      keys in the dashboard ✅, live prices and per-agent models ✅ (backend),
+      settings page with the animated 30-minute cost calculator, numbers for
+      agents / IVR / campaigns / dashboard calls with per-number limits.
+- [ ] **Campaign screens** (list, new-campaign wizard, campaign page).
+- [ ] **Browser notifications for bookings and follow-ups** (later): Firebase
+      Cloud Messaging web push, so a "Send on WhatsApp" booking enquiry or a
+      due follow-up pops up on the staff's browser even when the tab is
+      closed. Needs a Firebase project (your Google login).
+- [ ] **Grafana + Prometheus dashboards** (later): the server already
+      exposes Prometheus metrics (`/metrics`). Add Prometheus and Grafana
+      (Docker), with a platform view for the super admin (all organisations:
+      calls, latency per stage, errors, provider cost, CPU/RAM) and an
+      organisation view for each org admin (only their own calls, latency,
+      spend), behind dashboard sign-in so one org never sees another's data.
+- [ ] **Calendar page** (later): a Google Calendar-style month / week / day
+      view of bookings (event dates from calls) and follow-ups (call-backs
+      promised), each opening its call; drag to reschedule a follow-up.
+
 ## Done (2026-11-12)
 
 - [x] **Hold music while a call connects.** Soft piano loop made in code (no

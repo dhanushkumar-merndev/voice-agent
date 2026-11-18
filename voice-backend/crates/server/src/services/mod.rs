@@ -29,6 +29,7 @@ pub mod ratelimit;
 pub mod recordings;
 pub mod registry;
 pub mod secrets;
+pub mod share;
 pub mod spend;
 pub mod sysmon;
 pub mod training;

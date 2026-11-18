@@ -28,7 +28,7 @@ use crate::{
     middleware::{authenticate, track_http},
     routes::{
         admin, agents, api_keys, auth, billing, calls, campaigns, contacts, desk, health, ivr, kb,
-        mcp, metrics, plivo, providers, recordings, stats, users, voices,
+        mcp, metrics, plivo, providers, recordings, share, stats, users, voices,
     },
     state::AppState,
 };
@@ -158,6 +158,11 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::delete(recordings::remove),
         )
         .route("/v1/recordings/{id}/audio", get(recordings::audio))
+        .route("/v1/calls/{id}/recording-link", post(share::create))
+        .route(
+            "/v1/settings/sharing",
+            get(share::get_settings).put(share::put_settings),
+        )
         .route("/v1/live", get(desk::live))
         .route(
             "/v1/hold-sound",
@@ -255,7 +260,9 @@ pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
         .route("/v1/auth/login", post(auth::login))
         // Authenticated by a one-time ticket from /v1/desk/ticket.
-        .route("/desk/ws", get(desk::ws));
+        .route("/desk/ws", get(desk::ws))
+        // The signed, expiring link is the permission.
+        .route("/share/recordings/{token}", get(share::download));
 
     let plivo = Router::new()
         .route("/plivo/answer/{id}", post(plivo::answer))

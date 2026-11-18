@@ -145,3 +145,11 @@
 ::view-transition-new(root) {
   z-index: 2;
 }
+
+/* Lead reports (/report/...) print on A4. */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm 14mm;
+  }
+}

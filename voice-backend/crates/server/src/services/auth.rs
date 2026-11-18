@@ -240,6 +240,7 @@ pub fn required_perm(method: &Method, route: &str) -> Perm {
         | "/v1/calls/{id}/hangup"
         | "/v1/calls/{id}/feedback"
         | "/v1/calls/{id}/review"
+        | "/v1/calls/{id}/recording-link"
         | "/v1/desk/calls"
         | "/v1/dev/sim-calls" => Perm::Call,
         _ => Perm::Manage,
