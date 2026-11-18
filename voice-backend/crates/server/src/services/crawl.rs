@@ -8,6 +8,11 @@
 //! stored and embedded like an upload. A page imported before (same URL) is
 //! replaced, not copied.
 //!
+//! Footers and maps are not page text, so the phone numbers, emails,
+//! addresses, map pins and footer found across the site are gathered into
+//! one "Contact and location" document. Map pins are named with the town
+//! they are in (OpenStreetMap, free; skipped with fake providers).
+//!
 //! The server fetches addresses a user typed, so every connection, redirects
 //! included, goes only to public internet addresses (see
 //! [`webpage::public_ip`]); `CRAWL_ALLOW_PRIVATE` lifts that in local tests.
@@ -34,7 +39,7 @@ use serde_json::json;
 use super::{
     kb_docs::{self, NewDocument},
     util::sha256_hex,
-    webpage::{self, LinkKind, Page},
+    webpage::{self, Contacts, LinkKind, Page},
 };
 use crate::state::AppState;
 
@@ -454,6 +459,131 @@ pub fn prepare(c: Collected) -> (Vec<Prepared>, Vec<Skipped>) {
     (out, skipped)
 }
 
+/// Reverse geocoding for map pins (free; at most one request a second).
+const GEOCODE_URL: &str = "https://nominatim.openstreetmap.org/reverse";
+/// Most map pins named per import.
+const MAX_PINS: usize = 5;
+
+/// The details found on all pages, merged in reading order.
+pub fn site_contacts(c: &Collected) -> Contacts {
+    let mut all = Contacts::default();
+    for (_, page) in &c.pages {
+        all.merge(&page.contacts);
+    }
+    all.maps.truncate(MAX_PINS);
+    all
+}
+
+/// "Hassan, Karnataka 573201, India" for a pin, from OpenStreetMap.
+async fn place_name(client: &Client, lat: f64, lng: f64) -> Option<String> {
+    let url = Url::parse_with_params(
+        GEOCODE_URL,
+        &[
+            ("format", "jsonv2"),
+            ("lat", &format!("{lat:.6}")),
+            ("lon", &format!("{lng:.6}")),
+            ("zoom", "14"),
+            ("accept-language", "en"),
+        ],
+    )
+    .ok()?;
+    let res = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let body = read_capped(res, 64 * 1024).await?;
+    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    place_from_osm(v.get("address")?)
+}
+
+/// The spoken part of an OpenStreetMap address: area, town, state, PIN code, country.
+pub fn place_from_osm(a: &serde_json::Value) -> Option<String> {
+    let get = |k: &str| {
+        a.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let area = ["suburb", "neighbourhood", "quarter"]
+        .iter()
+        .find_map(|k| get(k));
+    let town = [
+        "city",
+        "town",
+        "village",
+        "municipality",
+        "county",
+        "state_district",
+    ]
+    .iter()
+    .find_map(|k| get(k));
+    let mut parts: Vec<String> = Vec::new();
+    for p in [area, town].into_iter().flatten() {
+        if !parts.iter().any(|x| x == p) {
+            parts.push(p.to_owned());
+        }
+    }
+    match (get("state"), get("postcode")) {
+        (Some(st), Some(pc)) => parts.push(format!("{st} {pc}")),
+        (Some(st), None) => parts.push(st.to_owned()),
+        (None, Some(pc)) => parts.push(pc.to_owned()),
+        (None, None) => {}
+    }
+    if let Some(c) = get("country") {
+        parts.push(c.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// The "Contact and location" document, or `None` when the site gave
+/// nothing. `places[i]` names `c.maps[i]`.
+pub fn contact_document(site: &Url, c: &Contacts, places: &[Option<String>]) -> Option<Prepared> {
+    if c.is_empty() {
+        return None;
+    }
+    let host = webpage::site_of(site);
+    let mut md = format!(
+        "# Contact and location\n\nHow to reach {host} and where it is, from the website's contact links, footer and map.\n\nSource: {site}\n"
+    );
+    let mut section = |title: &str, items: Vec<String>| {
+        if !items.is_empty() {
+            md.push_str(&format!("\n## {title}\n\n"));
+            for i in items {
+                md.push_str(&format!("- {i}\n"));
+            }
+        }
+    };
+    section("Phone", c.phones.clone());
+    section("WhatsApp", c.whatsapp.clone());
+    section("Email", c.emails.clone());
+    section("Address", c.addresses.clone());
+    section(
+        "Location on the map",
+        c.maps
+            .iter()
+            .enumerate()
+            .map(|(i, pin)| {
+                let name = pin
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "The business".to_owned());
+                match places.get(i).cloned().flatten() {
+                    Some(place) => format!("{name} is located in {place} (map: {})", pin.link()),
+                    None => format!("{name} is at this map location: {}", pin.link()),
+                }
+            })
+            .collect(),
+    );
+    section("From the website footer", c.footer.clone());
+    let mut url = site.clone();
+    url.set_path("/");
+    url.set_query(None);
+    url.set_fragment(Some("contact"));
+    Some(Prepared {
+        url,
+        filename: "contact-and-location.md".to_owned(),
+        content_type: "text/markdown",
+        data: md.into_bytes(),
+    })
+}
+
 /// One crawl to run.
 #[derive(Debug, Clone)]
 pub struct Job {
@@ -526,7 +656,27 @@ pub async fn run(state: AppState, job: Job) {
     })
     .await;
     let read = collected.pages.len() + collected.pdfs.len();
-    let (prepared, skipped) = prepare(collected);
+    let contacts = site_contacts(&collected);
+    let first_page = collected.pages.first().map(|(u, _)| u.clone());
+    let (mut prepared, skipped) = prepare(collected);
+    if let Some(site) = first_page {
+        // Fake providers mean an offline test: no outside lookups.
+        let mut places = Vec::new();
+        for pin in &contacts.maps {
+            let place = if state.config.provider_mode == common::config::ProviderMode::Fake {
+                None
+            } else {
+                let p = place_name(&client, pin.lat, pin.lng).await;
+                // OpenStreetMap asks for at most one request a second.
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+                p
+            };
+            places.push(place);
+        }
+        if let Some(doc) = contact_document(&site, &contacts, &places) {
+            prepared.insert(0, doc);
+        }
+    }
     let kept: Vec<&Skipped> = skipped.iter().take(MAX_SKIPPED_KEPT).collect();
     if !report(
         &state,
@@ -644,7 +794,90 @@ mod tests {
             lines: lines.iter().map(|s| (*s).to_owned()).collect(),
             links: vec![],
             needs_js: false,
+            contacts: Contacts::default(),
         }
+    }
+
+    #[test]
+    fn contact_details_become_one_document() {
+        // Shaped like chefpy.com/contact.php: the address is only a map pin,
+        // phone and email are only in the footer.
+        let html = r#"<html><body><main><h1>Contact Us</h1><p>We are here to help, book a chef or ask about catering for your event any day of the week.</p>
+            <iframe src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3517.8!2d76.1162152!3d13.0161568!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x3ba549723ad914ff%3A0xe17a01ed0027245c!2sFOOD%20CHAIN%20SYSTEM%20%7C%20KHANA%20BANAO!5e1!3m2!1sen!2sin"></iframe>
+            <a href="tel:+91 94227 99299">Call</a> <a href="https://wa.me/919422799299?text=Hi">WhatsApp</a></main>
+            <footer><p>Book professional chefs.</p><p>Contact +91 9422799299 info@khanabanao.com</p><a href="mailto:info@khanabanao.com?subject=Hi">Mail</a><a href="tel:+919422799299">Call</a></footer>
+            <script type="application/ld+json">{"@type":"LocalBusiness","name":"Khanabanao","address":{"streetAddress":"12 BM Road","addressLocality":"Hassan","postalCode":"573201"}}</script>
+            </body></html>"#;
+        let site = url("https://chefpy.com/contact.php");
+        let p = webpage::parse_html(html, &site);
+        assert_eq!(p.contacts.phones, ["+919422799299"]);
+        assert_eq!(p.contacts.whatsapp, ["+919422799299"]);
+        assert_eq!(p.contacts.emails, ["info@khanabanao.com"]);
+        assert_eq!(p.contacts.addresses, ["12 BM Road, Hassan, 573201"]);
+        let pin = &p.contacts.maps[0];
+        assert_eq!(pin.name.as_deref(), Some("FOOD CHAIN SYSTEM | KHANA BANAO"));
+        assert!((pin.lat - 13.016_156_8).abs() < 1e-6 && (pin.lng - 76.116_215_2).abs() < 1e-6);
+        assert!(p
+            .contacts
+            .footer
+            .iter()
+            .any(|l| l.contains("info@khanabanao.com")));
+        // The footer is not page text.
+        assert!(!p
+            .lines
+            .iter()
+            .any(|l| l.contains("Book professional chefs")));
+
+        let collected = Collected {
+            pages: vec![(site.clone(), p.clone()), (url("https://chefpy.com/"), p)],
+            ..Collected::default()
+        };
+        let all = site_contacts(&collected);
+        assert_eq!(all.maps.len(), 1, "same pin on two pages is one place");
+        let doc = contact_document(
+            &site,
+            &all,
+            &[Some("Hassan, Karnataka 573201, India".into())],
+        )
+        .unwrap();
+        let md = String::from_utf8(doc.data).unwrap();
+        assert_eq!(doc.filename, "contact-and-location.md");
+        assert_eq!(doc.url.as_str(), "https://chefpy.com/#contact");
+        assert!(
+            md.contains(
+                "FOOD CHAIN SYSTEM | KHANA BANAO is located in Hassan, Karnataka 573201, India"
+            ),
+            "{md}"
+        );
+        assert!(md.contains("## Email\n\n- info@khanabanao.com"), "{md}");
+        assert!(
+            md.contains("https://www.google.com/maps?q=13.016157,76.116215"),
+            "{md}"
+        );
+        assert!(contact_document(&site, &Contacts::default(), &[]).is_none());
+    }
+
+    #[test]
+    fn map_links_and_osm_addresses() {
+        let pin =
+            webpage::map_pin("https://www.google.com/maps/place/Chef+Studio/@18.5204,73.8567,15z")
+                .unwrap();
+        assert_eq!(
+            (pin.name.as_deref(), pin.lat, pin.lng),
+            (Some("Chef Studio"), 18.5204, 73.8567)
+        );
+        assert!(webpage::map_pin("https://maps.google.com/?q=18.52,73.85").is_some());
+        assert!(webpage::map_pin("https://example.com/maps?q=1,2").is_none());
+        let a = json!({ "town": "Hassan", "county": "Hassan taluk", "state": "Karnataka", "postcode": "573201", "country": "India" });
+        assert_eq!(
+            place_from_osm(&a).as_deref(),
+            Some("Hassan, Karnataka 573201, India")
+        );
+        let b = json!({ "suburb": "Baner", "city": "Pune", "state": "Maharashtra", "country": "India" });
+        assert_eq!(
+            place_from_osm(&b).as_deref(),
+            Some("Baner, Pune, Maharashtra, India")
+        );
     }
 
     #[test]

@@ -99,6 +99,91 @@ pub struct Page {
     /// The page has scripts but almost no text: it probably needs
     /// JavaScript to show its content.
     pub needs_js: bool,
+    /// Ways to reach the business and where it is (footers and maps are
+    /// not in `lines`, so this is kept apart).
+    pub contacts: Contacts,
+}
+
+/// A place pinned on a map embedded in or linked from a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapPin {
+    /// The place's name on the map, when the map gives one.
+    pub name: Option<String>,
+    /// Latitude.
+    pub lat: f64,
+    /// Longitude.
+    pub lng: f64,
+}
+
+impl MapPin {
+    /// A Google Maps link to the pin.
+    pub fn link(&self) -> String {
+        format!(
+            "https://www.google.com/maps?q={:.6},{:.6}",
+            self.lat, self.lng
+        )
+    }
+}
+
+/// Phone numbers, emails, addresses and map pins found on a page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Contacts {
+    /// From `tel:` links and schema.org data.
+    pub phones: Vec<String>,
+    /// From `mailto:` links and schema.org data.
+    pub emails: Vec<String>,
+    /// Numbers from WhatsApp links.
+    pub whatsapp: Vec<String>,
+    /// `<address>` text, schema.org addresses and map links that carry one.
+    pub addresses: Vec<String>,
+    /// Map pins.
+    pub maps: Vec<MapPin>,
+    /// The footer's text lines.
+    pub footer: Vec<String>,
+}
+
+impl Contacts {
+    /// Nothing found.
+    pub fn is_empty(&self) -> bool {
+        self.phones.is_empty()
+            && self.emails.is_empty()
+            && self.whatsapp.is_empty()
+            && self.addresses.is_empty()
+            && self.maps.is_empty()
+            && self.footer.is_empty()
+    }
+
+    /// Adds `other`'s details not already here; the first footer wins.
+    pub fn merge(&mut self, other: &Contacts) {
+        fn add(into: &mut Vec<String>, from: &[String]) {
+            for v in from {
+                let key = v.to_lowercase().replace([' ', '-'], "");
+                if !into
+                    .iter()
+                    .any(|x| x.to_lowercase().replace([' ', '-'], "") == key)
+                {
+                    into.push(v.clone());
+                }
+            }
+        }
+        add(&mut self.phones, &other.phones);
+        add(&mut self.emails, &other.emails);
+        add(&mut self.whatsapp, &other.whatsapp);
+        add(&mut self.addresses, &other.addresses);
+        for pin in &other.maps {
+            // Pins within about 100 m are one place.
+            if !self
+                .maps
+                .iter()
+                .any(|m| (m.lat - pin.lat).abs() < 0.001 && (m.lng - pin.lng).abs() < 0.001)
+            {
+                self.maps.push(pin.clone());
+            }
+        }
+        if self.footer.is_empty() {
+            self.footer = other.footer.clone();
+        }
+    }
 }
 
 impl Page {
@@ -143,6 +228,249 @@ static BODY: LazyLock<Option<Selector>> = LazyLock::new(|| sel("body"));
 static LINKS: LazyLock<Option<Selector>> = LazyLock::new(|| sel("a[href]"));
 static SCRIPTS: LazyLock<Option<Selector>> = LazyLock::new(|| sel("script"));
 static BASE: LazyLock<Option<Selector>> = LazyLock::new(|| sel("base[href]"));
+static FOOTER: LazyLock<Option<Selector>> =
+    LazyLock::new(|| sel(r#"footer, [role="contentinfo"]"#));
+static ADDRESS: LazyLock<Option<Selector>> = LazyLock::new(|| sel("address"));
+static IFRAMES: LazyLock<Option<Selector>> = LazyLock::new(|| sel("iframe[src]"));
+static JSON_LD: LazyLock<Option<Selector>> =
+    LazyLock::new(|| sel(r#"script[type="application/ld+json"]"#));
+
+/// `%20`-style escapes decoded (`+` kept as is).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && s.is_char_boundary(i + 1) && s.is_char_boundary(i + 3)
+        {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The number after `key` in a Google Maps embed's `pb` value.
+fn pb_number(pb: &str, key: &str) -> Option<f64> {
+    let rest = &pb[pb.find(key)? + key.len()..];
+    rest.split('!').next()?.parse().ok()
+}
+
+/// A pin from a Google Maps embed or link: embeds carry `!2d<lng>!3d<lat>`
+/// and `!2s<name>`; links carry `@lat,lng` or `q=lat,lng`.
+pub fn map_pin(url: &str) -> Option<MapPin> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.contains("google.") && lower.contains("/maps") || lower.contains("maps.google.")) {
+        return None;
+    }
+    let valid = |lat: f64, lng: f64| {
+        (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lng) && (lat, lng) != (0.0, 0.0)
+    };
+    if let (Some(lng), Some(lat)) = (pb_number(url, "!2d"), pb_number(url, "!3d")) {
+        let name = url
+            .split("!2s")
+            .nth(1)
+            .and_then(|r| r.split('!').next())
+            .map(|n| squash(&percent_decode(n).replace('+', " ")))
+            .filter(|n| !n.is_empty() && !n.starts_with("0x"));
+        return valid(lat, lng).then_some(MapPin { name, lat, lng });
+    }
+    let coords = |s: &str| -> Option<(f64, f64)> {
+        let mut it = s.split(',');
+        Some((
+            it.next()?.trim().parse().ok()?,
+            it.next()?.trim().parse().ok()?,
+        ))
+    };
+    let at = url
+        .split('@')
+        .nth(1)
+        .and_then(|r| coords(r.split(['/', '?']).next()?));
+    let q = url
+        .split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("q=").or_else(|| kv.strip_prefix("query=")))
+        .and_then(|v| coords(&percent_decode(v)));
+    let (lat, lng) = at.or(q)?;
+    let name = url
+        .split("/place/")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .map(|n| squash(&percent_decode(n).replace('+', " ")))
+        .filter(|n| !n.is_empty());
+    valid(lat, lng).then_some(MapPin { name, lat, lng })
+}
+
+/// The address text a map link searches for (`?q=12 MG Road, Pune`).
+fn map_query_address(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.contains("google.") && lower.contains("/maps") || lower.contains("maps.google.")) {
+        return None;
+    }
+    let q = url.split(['?', '&']).find_map(|kv| kv.strip_prefix("q="))?;
+    let text = squash(&percent_decode(q).replace('+', " "));
+    // Coordinates are a pin, not an address.
+    let looks_like_coords = text
+        .chars()
+        .all(|c| c.is_ascii_digit() || ".,- ".contains(c));
+    (text.chars().any(char::is_alphabetic) && !looks_like_coords && text.len() > 8).then_some(text)
+}
+
+/// schema.org details (`LocalBusiness`, `Organization`…) from JSON-LD.
+fn schema_contacts(v: &serde_json::Value, c: &mut Contacts, depth: u8) {
+    use serde_json::Value;
+    if depth > 6 {
+        return;
+    }
+    match v {
+        Value::Array(items) => items.iter().for_each(|i| schema_contacts(i, c, depth + 1)),
+        Value::Object(o) => {
+            let text = |k: &str| {
+                o.get(k)
+                    .and_then(Value::as_str)
+                    .map(squash)
+                    .filter(|s| !s.is_empty())
+            };
+            if let Some(t) = text("telephone") {
+                c.phones.push(t);
+            }
+            if let Some(e) = text("email") {
+                c.emails.push(e.trim_start_matches("mailto:").to_owned());
+            }
+            match o.get("address") {
+                Some(Value::String(s)) if !s.trim().is_empty() => c.addresses.push(squash(s)),
+                Some(Value::Object(a)) => {
+                    let part = |k: &str| {
+                        a.get(k)
+                            .and_then(Value::as_str)
+                            .map(squash)
+                            .filter(|s| !s.is_empty())
+                    };
+                    let parts: Vec<String> = [
+                        "streetAddress",
+                        "addressLocality",
+                        "addressRegion",
+                        "postalCode",
+                        "addressCountry",
+                    ]
+                    .iter()
+                    .filter_map(|k| part(k))
+                    .collect();
+                    if !parts.is_empty() {
+                        c.addresses.push(parts.join(", "));
+                    }
+                }
+                _ => {}
+            }
+            if let Some(Value::Object(g)) = o.get("geo") {
+                let num = |k: &str| {
+                    g.get(k)
+                        .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+                };
+                if let (Some(lat), Some(lng)) = (num("latitude"), num("longitude")) {
+                    c.maps.push(MapPin {
+                        name: text("name"),
+                        lat,
+                        lng,
+                    });
+                }
+            }
+            for (k, child) in o {
+                if k != "address" && k != "geo" && (child.is_object() || child.is_array()) {
+                    schema_contacts(child, c, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Phone numbers, emails, WhatsApp numbers, addresses, map pins and the
+/// footer of a page.
+fn contacts(doc: &Html) -> Contacts {
+    let mut c = Contacts::default();
+    let all = |s: &LazyLock<Option<Selector>>| {
+        s.as_ref()
+            .map(|s| doc.select(s).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    for a in all(&LINKS) {
+        let Some(href) = a.value().attr("href").map(str::trim) else {
+            continue;
+        };
+        let lower = href.to_ascii_lowercase();
+        if let Some(n) = lower.strip_prefix("tel:") {
+            let n: String = percent_decode(n)
+                .chars()
+                .filter(|ch| ch.is_ascii_digit() || *ch == '+')
+                .collect();
+            if n.len() >= 6 {
+                c.phones.push(n);
+            }
+        } else if lower.starts_with("mailto:") {
+            let e = percent_decode(&href[7..]);
+            let e = e.split('?').next().unwrap_or("").trim();
+            if e.contains('@') {
+                c.emails.push(e.to_owned());
+            }
+        } else if lower.contains("wa.me/") || lower.contains("whatsapp.com/send") {
+            let digits = lower
+                .split("wa.me/")
+                .nth(1)
+                .or_else(|| lower.split("phone=").nth(1))
+                .map(|r| {
+                    r.chars()
+                        .take_while(|ch| ch.is_ascii_digit() || *ch == '+')
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            if digits.len() >= 8 {
+                c.whatsapp.push(if digits.starts_with('+') {
+                    digits
+                } else {
+                    format!("+{digits}")
+                });
+            }
+        } else if let Some(pin) = map_pin(href) {
+            c.maps.push(pin);
+        } else if let Some(addr) = map_query_address(href) {
+            c.addresses.push(addr);
+        }
+    }
+    for f in all(&IFRAMES) {
+        if let Some(pin) = f.value().attr("src").and_then(map_pin) {
+            c.maps.push(pin);
+        } else if let Some(addr) = f.value().attr("src").and_then(map_query_address) {
+            c.addresses.push(addr);
+        }
+    }
+    for a in all(&ADDRESS) {
+        let text = block_lines(a).join(", ");
+        if text.chars().count() > 8 {
+            c.addresses.push(text);
+        }
+    }
+    for s in all(&JSON_LD) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s.text().collect::<String>()) {
+            schema_contacts(&v, &mut c, 0);
+        }
+    }
+    if let Some(f) = all(&FOOTER).into_iter().next() {
+        c.footer = block_lines(f)
+            .into_iter()
+            .filter(|l| l.chars().count() <= 300)
+            .take(40)
+            .collect();
+    }
+    // Duplicates on one page (header and footer both link the number).
+    let mut clean = Contacts::default();
+    clean.merge(&c);
+    clean
+}
 
 /// Collapses whitespace runs into single spaces.
 fn squash(s: &str) -> String {
@@ -204,6 +532,7 @@ pub fn parse_html(html: &str, url: &Url) -> Page {
         lines,
         links,
         needs_js: scripts > 0 && text < 50,
+        contacts: contacts(&doc),
     }
 }
 
