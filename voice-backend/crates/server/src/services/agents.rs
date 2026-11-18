@@ -459,11 +459,7 @@ pub fn clean_custom(fields: &[LeadField], raw: Option<&Value>) -> serde_json::Ma
                 .unwrap_or(Value::Null);
             let v = match (f.kind, &v) {
                 (FieldKind::Number, Value::Number(_)) => v,
-                (FieldKind::Number, Value::String(s)) => s
-                    .replace(',', "")
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
+                (FieldKind::Number, Value::String(s)) => number_in(s)
                     .and_then(serde_json::Number::from_f64)
                     .map_or(Value::Null, Value::Number),
                 (FieldKind::Boolean, Value::Bool(_)) => v,
@@ -482,10 +478,33 @@ pub fn clean_custom(fields: &[LeadField], raw: Option<&Value>) -> serde_json::Ma
         .collect()
 }
 
+/// The number in an answer written as text: "3,000", "3000 people",
+/// "around 60". For a range ("50 to 60", "50-60") the higher number.
+fn number_in(text: &str) -> Option<f64> {
+    text.replace(',', "")
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter_map(|t| t.trim_matches('.').parse::<f64>().ok())
+        .reduce(f64::max)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn numbers_from_text() {
+        assert_eq!(number_in("3000"), Some(3000.0));
+        assert_eq!(number_in("3,000 people"), Some(3000.0));
+        assert_eq!(number_in("around 60"), Some(60.0));
+        assert_eq!(number_in("50 to 60"), Some(60.0));
+        assert_eq!(number_in("50-60 guests"), Some(60.0));
+        assert_eq!(number_in("2.5"), Some(2.5));
+        assert_eq!(number_in("not sure"), None);
+        let f = [field("guests", FieldKind::Number, &[])];
+        let out = clean_custom(&f, Some(&serde_json::json!({ "guests": "about 3,000" })));
+        assert_eq!(out["guests"], serde_json::json!(3000.0));
+    }
 
     fn field(key: &str, kind: FieldKind, options: &[&str]) -> LeadField {
         LeadField {

@@ -12,9 +12,8 @@ export interface AgentTemplate {
   fields: LeadField[];
 }
 
-/** Occasion and guest choices as the Chefpy booking form and CRM use them. */
+/** Occasion choices as the Chefpy booking form and CRM use them. Guests are an exact number. */
 export const OCCASIONS = ["Birthday Party", "Wedding", "House Party", "Corporate", "Anniversary", "Other"];
-export const GUEST_RANGES = ["1-10", "11-20", "21-50", "More than 50"];
 export const EVENT_OUTCOMES = ["Qualified", "Callback later", "Not interested", "Wrong number", "Do not call"];
 
 const CHEFPY_PROMPT = `You are Riya, a warm and polite booking assistant for Khaana Banaoo (chefpy.com), a home chef and catering service in 15+ cities in India.
@@ -25,7 +24,7 @@ Collect these, one question at a time, in a natural way:
 1. Their name (confirm it if you already have it).
 2. Event date. If they say "next Saturday" or "27th", confirm the full date.
 3. Occasion: Birthday Party, Wedding, House Party, Corporate, Anniversary or Other.
-4. Number of guests: 1-10, 11-20, 21-50 or more than 50.
+4. Number of guests: ask for the actual number and accept whatever they say (8, 60, 3000). If they give a range like "50 to 60", take the higher number.
 5. City and area where the event is.
 If the details from their enquiry are given to you, confirm them ("I see the party is on 27 November, is that still right?") instead of asking from scratch.
 
@@ -55,7 +54,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
     fields: [
       { key: "event_date", label: "Event date", description: "Date of the event; confirm the full date", type: "date", required: true },
       { key: "occasion", label: "Occasion", description: "Type of event", type: "choice", options: OCCASIONS, required: true },
-      { key: "guests", label: "Guests", description: "How many guests will attend", type: "choice", options: GUEST_RANGES, required: true },
+      { key: "guests", label: "Guests", description: "Exact number of guests the caller said (for \"50 to 60\" use 60)", type: "number", required: true },
       { key: "location", label: "Location", description: "City and area of the event", type: "text", required: true },
       {
         key: "call_outcome",

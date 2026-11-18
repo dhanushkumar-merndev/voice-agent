@@ -28,6 +28,9 @@ use crate::{
     state::AppState,
 };
 
+/// Tenant, recording key and start time of the linked call.
+type CallRow = (uuid::Uuid, Option<String>, chrono::DateTime<Utc>);
+
 async fn link_hours(state: &AppState, tenant: uuid::Uuid) -> Result<i32, AppError> {
     let row: Option<(i32,)> =
         sqlx::query_as("SELECT recording_link_hours FROM tenants WHERE id = $1")
@@ -113,7 +116,7 @@ pub async fn download(
         state.limits.wrong_key(client.ip);
         return page(StatusCode::NOT_FOUND, "This recording link is not valid.");
     };
-    let row: Result<Option<(uuid::Uuid, Option<String>, chrono::DateTime<Utc>)>, _> =
+    let row: Result<Option<CallRow>, _> =
         sqlx::query_as("SELECT tenant_id, recording_key, created_at FROM calls WHERE id = $1")
             .bind(link.call.0)
             .fetch_optional(&state.db)
