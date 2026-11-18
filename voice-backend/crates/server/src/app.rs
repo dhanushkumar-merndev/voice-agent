@@ -178,6 +178,8 @@ pub fn build_router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(kb::MAX_UPLOAD_BYTES + 64 * 1024)),
         )
         .route("/v1/knowledge-bases/{id}/search", post(kb::search))
+        .route("/v1/knowledge-bases/{id}/crawl", post(kb::start_crawl))
+        .route("/v1/knowledge-bases/{id}/crawls", get(kb::list_crawls))
         // MCP for assistants: same keys, same permissions, per tool.
         .route(
             "/mcp",

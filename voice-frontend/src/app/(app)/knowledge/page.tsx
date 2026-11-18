@@ -7,12 +7,14 @@ import { AlertTriangleIcon, BookOpenIcon, PlusIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorAlert, LoadingBlock, PageHeader } from "@/components/common";
+import { CrawlFields, DEFAULT_PAGES, siteName, startCrawl } from "@/components/kb-crawl";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { bytes, relative } from "@/lib/format";
@@ -24,14 +26,36 @@ export default function KnowledgePage() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [from, setFrom] = useState<"empty" | "website">("empty");
+  const [url, setUrl] = useState("");
+  const [pages, setPages] = useState(DEFAULT_PAGES);
+  const site = siteName(url);
+  // From a website, the name defaults to the site's domain.
+  const finalName = name.trim() || (from === "website" ? site : "");
+  const ready = kbs.data?.embedding_model_ready ?? false;
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
-      const kb = await apiSend<{ id: string }>("POST", "knowledge-bases", { name: name.trim() });
-      toast.success("Knowledge base created");
-      router.push(`/knowledge/${kb.id}`);
+      const kb = await apiSend<{ id: string }>("POST", "knowledge-bases", { name: finalName });
+      if (from === "website") {
+        try {
+          await startCrawl(kb.id, url, pages);
+          toast.success(`Knowledge base created, reading ${site}…`);
+        } catch (err) {
+          toast.error("Created, but the import did not start", { description: errorMessage(err) });
+        }
+      } else {
+        toast.success("Knowledge base created");
+      }
+      // Next keeps this page mounted (hidden) after navigating, where the
+      // dialog's close animation never ends: close it first, then go.
+      setOpen(false);
+      setBusy(false);
+      setName("");
+      setUrl("");
+      setTimeout(() => router.push(`/knowledge/${kb.id}`), 200);
     } catch (err) {
       toast.error("Not created", { description: errorMessage(err) });
       setBusy(false);
@@ -42,7 +66,7 @@ export default function KnowledgePage() {
     <>
       <PageHeader
         title="Knowledge bases"
-        description="Upload price lists, FAQs and brochures. They are split into chunks, embedded (bge-m3, 1024-d) and stored in pgvector; agents search them during calls."
+        description="Upload price lists, FAQs and brochures, or import a website. They are split into chunks, embedded (bge-m3, 1024-d) and stored in pgvector; agents search them during calls."
         actions={
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
@@ -57,13 +81,30 @@ export default function KnowledgePage() {
                   <DialogTitle>New knowledge base</DialogTitle>
                   <DialogDescription>Group the documents one agent answers from, e.g. one per business or product.</DialogDescription>
                 </DialogHeader>
+                <Tabs value={from} onValueChange={(v) => setFrom(v as "empty" | "website")}>
+                  <TabsList className="w-full">
+                    <TabsTrigger value="empty">Empty</TabsTrigger>
+                    <TabsTrigger value="website" disabled={!ready}>
+                      From a website
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+                {from === "website" && <CrawlFields url={url} pages={pages} onUrl={setUrl} onPages={setPages} autoFocus />}
                 <div className="grid gap-2">
                   <Label htmlFor="kb-name">Name</Label>
-                  <Input id="kb-name" autoFocus required maxLength={200} placeholder="Star Homes projects" value={name} onChange={(e) => setName(e.target.value)} />
+                  <Input
+                    id="kb-name"
+                    autoFocus={from === "empty"}
+                    required={from === "empty"}
+                    maxLength={200}
+                    placeholder={from === "website" ? site || "Defaults to the site's name" : "Star Homes projects"}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
                 </div>
                 <DialogFooter>
-                  <Button type="submit" disabled={busy || !name.trim()}>
-                    {busy ? "Creating…" : "Create"}
+                  <Button type="submit" disabled={busy || !finalName || (from === "website" && !site)}>
+                    {busy ? "Creating…" : from === "website" ? "Create and import" : "Create"}
                   </Button>
                 </DialogFooter>
               </form>
@@ -82,7 +123,7 @@ export default function KnowledgePage() {
       {kbs.loading && <LoadingBlock rows={3} />}
       {kbs.data?.knowledge_bases.length === 0 && (
         <EmptyState icon={BookOpenIcon} title="No knowledge bases yet">
-          Create one, then drop in .pdf, .md or .txt files.
+          Create one, then drop in .pdf, .md or .txt files or import a website.
         </EmptyState>
       )}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

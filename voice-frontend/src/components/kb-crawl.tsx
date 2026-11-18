@@ -1,0 +1,213 @@
+"use client";
+
+import { useEffect, useId, useRef, useState } from "react";
+import { CheckCircle2Icon, ChevronDownIcon, GlobeIcon, Loader2Icon, XCircleIcon } from "lucide-react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { useApi } from "@/hooks/use-api";
+import { apiSend, errorMessage } from "@/lib/api";
+import { relative } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import type { KbCrawl } from "@/lib/types";
+
+export const DEFAULT_PAGES = 50;
+export const MAX_PAGES = 200;
+
+/** "chefpy.com" from "https://www.chefpy.com/menus.php"; "" when not an address. */
+export function siteName(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  try {
+    return new URL(s.includes("://") ? s : `https://${s}`).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/** Starts a website import; resolves to the crawl id. */
+export async function startCrawl(kbId: string, url: string, maxPages: number) {
+  return apiSend<{ crawl_id: string }>("POST", `knowledge-bases/${kbId}/crawl`, { url: url.trim(), max_pages: maxPages });
+}
+
+/** The address and page-limit inputs, shared by both dialogs. */
+export function CrawlFields({
+  url,
+  pages,
+  onUrl,
+  onPages,
+  autoFocus,
+}: {
+  url: string;
+  pages: number;
+  onUrl: (v: string) => void;
+  onPages: (v: number) => void;
+  autoFocus?: boolean;
+}) {
+  const uid = useId();
+  return (
+    <>
+      <div className="grid gap-2">
+        <Label htmlFor={`${uid}-url`}>Website address</Label>
+        <Input id={`${uid}-url`} autoFocus={autoFocus} required maxLength={2000} placeholder="https://chefpy.com" value={url} onChange={(e) => onUrl(e.target.value)} />
+        <p className="text-xs text-muted-foreground">
+          Pages on the same site are read from its links and sitemap. Login, cart and social pages are skipped, and so are pages the site&apos;s robots.txt blocks.
+        </p>
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor={`${uid}-pages`}>Most pages to read</Label>
+        <Input
+          id={`${uid}-pages`}
+          type="number"
+          min={1}
+          max={MAX_PAGES}
+          className="w-28"
+          value={pages}
+          onChange={(e) => onPages(Math.max(1, Math.min(MAX_PAGES, Number(e.target.value) || 1)))}
+        />
+      </div>
+    </>
+  );
+}
+
+/** "Import from website" dialog on a knowledge base page. */
+export function CrawlDialog({ kbId, open, onOpenChange, onStarted }: { kbId: string; open: boolean; onOpenChange: (o: boolean) => void; onStarted: () => void }) {
+  const [url, setUrl] = useState("");
+  const [pages, setPages] = useState(DEFAULT_PAGES);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await startCrawl(kbId, url, pages);
+      toast.success(`Reading ${siteName(url) || "the website"}…`);
+      onOpenChange(false);
+      setUrl("");
+      onStarted();
+    } catch (err) {
+      toast.error("Import not started", { description: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <form onSubmit={submit} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle>Import from a website</DialogTitle>
+            <DialogDescription>Each page becomes a document. Importing the same site again replaces its pages instead of adding copies.</DialogDescription>
+          </DialogHeader>
+          <CrawlFields url={url} pages={pages} onUrl={setUrl} onPages={setPages} autoFocus />
+          <DialogFooter>
+            <Button type="submit" disabled={busy || !siteName(url)}>
+              {busy ? "Starting…" : "Import"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const running = (c?: KbCrawl) => c?.status === "crawling" || c?.status === "saving";
+
+/**
+ * The latest website import of a knowledge base, polled every 2 s while it
+ * runs. `onProgress` fires whenever more pages are saved or it finishes, so
+ * the page can refresh its document list. Bump `restart` after starting an
+ * import to resume polling.
+ */
+export function CrawlProgress({ kbId, restart, onProgress }: { kbId: string; restart: number; onProgress: () => void }) {
+  const crawls = useApi<{ crawls: KbCrawl[] }>(`knowledge-bases/${kbId}/crawls`, {
+    refreshMs: (d) => (running(d?.crawls[0]) ? 2000 : undefined),
+  });
+  const { reload } = crawls;
+  useEffect(() => {
+    if (restart) reload();
+  }, [restart, reload]);
+
+  const c = crawls.data?.crawls[0];
+  const seen = useRef("");
+  const key = c ? `${c.id}:${c.status}:${c.pages_saved}` : "";
+  const notify = useRef(onProgress);
+  useEffect(() => {
+    notify.current = onProgress;
+  });
+  useEffect(() => {
+    if (!key) return;
+    // The first load only records where things stand.
+    if (seen.current && seen.current !== key) notify.current();
+    seen.current = key;
+  }, [key]);
+
+  const [showSkipped, setShowSkipped] = useState(false);
+  const [openedAt] = useState(() => Date.now());
+  if (!c) return null;
+  // A finished import stays on show for a day, then the card goes away.
+  if (!running(c) && c.finished_at && openedAt - new Date(c.finished_at).getTime() > 86_400_000) return null;
+
+  const site = siteName(c.url);
+  const saving = c.status === "saving";
+  const total = Math.max(c.pages_found - c.pages_skipped, 1);
+  return (
+    <Card className="py-4">
+      <CardContent className="grid gap-3 px-4">
+        <div className="flex items-start gap-3">
+          {running(c) ? (
+            <Loader2Icon className="mt-0.5 size-5 shrink-0 animate-spin text-muted-foreground" />
+          ) : c.status === "done" ? (
+            <CheckCircle2Icon className="mt-0.5 size-5 shrink-0 text-emerald-600" />
+          ) : (
+            <XCircleIcon className="mt-0.5 size-5 shrink-0 text-destructive" />
+          )}
+          <div className="grid min-w-0 flex-1 gap-0.5">
+            <p className="font-medium">
+              {c.status === "crawling" && `Reading ${site}…`}
+              {saving && `Adding pages from ${site}…`}
+              {c.status === "done" && `Imported ${c.pages_saved} page${c.pages_saved === 1 ? "" : "s"} from ${site}`}
+              {c.status === "failed" && `Import from ${site} failed`}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {c.pages_found} read · {c.pages_saved} added · {c.pages_skipped} skipped
+              {c.finished_at ? ` · ${relative(c.finished_at)}` : ""}
+            </p>
+            {c.error && <p className={cn("text-sm", c.status === "failed" ? "text-destructive" : "text-amber-600")}>{c.error}</p>}
+          </div>
+          <a href={c.url} target="_blank" rel="noreferrer noopener" className="shrink-0 text-muted-foreground hover:text-foreground" title={c.url} aria-label={`Open ${site}`}>
+            <GlobeIcon className="size-4" />
+          </a>
+        </div>
+        {saving && <Progress value={(c.pages_saved / total) * 100} />}
+        {c.skipped.length > 0 && !running(c) && (
+          <div className="grid gap-2">
+            <Button variant="ghost" size="sm" className="w-fit gap-1 px-2 text-muted-foreground" onClick={() => setShowSkipped((s) => !s)}>
+              <ChevronDownIcon className={cn("size-4 transition-transform", showSkipped && "rotate-180")} />
+              {showSkipped ? "Hide" : "Show"} skipped pages
+            </Button>
+            {showSkipped && (
+              <ul className="grid max-h-64 gap-1 overflow-y-auto text-sm">
+                {c.skipped.map((s) => (
+                  <li key={s.url} className="grid gap-0.5 rounded-md border px-3 py-2 sm:grid-cols-[1fr_auto] sm:gap-3">
+                    <a href={s.url} target="_blank" rel="noreferrer noopener" className="truncate hover:underline">
+                      {s.url.replace(/^https?:\/\/(www\.)?/, "")}
+                    </a>
+                    <span className="text-muted-foreground">{s.reason}</span>
+                  </li>
+                ))}
+                {c.pages_skipped > c.skipped.length && <li className="px-3 text-muted-foreground">…and {c.pages_skipped - c.skipped.length} more</li>}
+              </ul>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

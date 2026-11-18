@@ -2,10 +2,11 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { EyeIcon, FileTextIcon, Loader2Icon, SearchIcon, Trash2Icon, UploadCloudIcon } from "lucide-react";
+import { ExternalLinkIcon, EyeIcon, FileTextIcon, GlobeIcon, Loader2Icon, SearchIcon, Trash2Icon, UploadCloudIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { ErrorAlert, LoadingBlock, PageHeader } from "@/components/common";
+import { CrawlDialog, CrawlProgress } from "@/components/kb-crawl";
 import { DocumentSheet } from "@/components/kb-document";
 import {
   AlertDialog,
@@ -51,6 +52,8 @@ export function KnowledgeBaseView({ id }: { id: string }) {
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [dragging, setDragging] = useState(false);
   const [viewing, setViewing] = useState<KbDocument | null>(null);
+  const [crawlOpen, setCrawlOpen] = useState(false);
+  const [crawlStarted, setCrawlStarted] = useState(0);
   const input = useRef<HTMLInputElement>(null);
 
   async function upload(files: FileList | File[]) {
@@ -110,26 +113,32 @@ export function KnowledgeBaseView({ id }: { id: string }) {
         title={kb.name}
         description={`${kb.ready_documents} ready document${kb.ready_documents === 1 ? "" : "s"} · ${kb.chunks} chunks · ${bytes(kb.size_bytes)}`}
         actions={
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="ghost" className="text-destructive">
-                <Trash2Icon data-icon="inline-start" />
-                Delete
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Delete {kb.name}?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  All its documents and embeddings are removed. Agents using it will answer without it.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={removeKb}>Delete</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          <div className="flex gap-2">
+            <Button variant="outline" disabled={!ready} onClick={() => setCrawlOpen(true)}>
+              <GlobeIcon data-icon="inline-start" />
+              Import from website
+            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button variant="ghost" className="text-destructive">
+                  <Trash2Icon data-icon="inline-start" />
+                  Delete
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete {kb.name}?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    All its documents and embeddings are removed. Agents using it will answer without it.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={removeKb}>Delete</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
         }
       />
 
@@ -167,6 +176,15 @@ export function KnowledgeBaseView({ id }: { id: string }) {
             onChange={(e) => {
               if (e.target.files) void upload(e.target.files);
               e.target.value = "";
+            }}
+          />
+
+          <CrawlProgress
+            kbId={id}
+            restart={crawlStarted}
+            onProgress={() => {
+              docs.reload();
+              list.reload();
             }}
           />
 
@@ -217,6 +235,18 @@ export function KnowledgeBaseView({ id }: { id: string }) {
                             <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
                             <span className="truncate">{d.filename}</span>
                           </button>
+                          {d.source_url && (
+                            <a
+                              href={d.source_url}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="mt-0.5 flex max-w-full items-center gap-1 pl-6 text-xs text-muted-foreground hover:underline"
+                              title={d.source_url}
+                            >
+                              <span className="truncate">{d.source_url.replace(/^https?:\/\/(www\.)?/, "")}</span>
+                              <ExternalLinkIcon className="size-3 shrink-0" />
+                            </a>
+                          )}
                           {d.error && <p className="mt-1 text-xs whitespace-normal text-destructive">{d.error}</p>}
                         </TableCell>
                         <TableCell>
@@ -247,6 +277,7 @@ export function KnowledgeBaseView({ id }: { id: string }) {
         <SearchBox kbId={id} names={names} disabled={!ready || kb.chunks === 0} />
       </div>
       <DocumentSheet kbId={id} doc={viewing} onClose={() => setViewing(null)} />
+      <CrawlDialog kbId={id} open={crawlOpen} onOpenChange={setCrawlOpen} onStarted={() => setCrawlStarted((n) => n + 1)} />
     </>
   );
 }
@@ -293,7 +324,7 @@ function SearchBox({ kbId, names, disabled }: { kbId: string; names: Record<stri
             {busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />}
           </Button>
         </form>
-        {disabled && <p className="text-xs text-muted-foreground">Upload a document first.</p>}
+        {disabled && <p className="text-xs text-muted-foreground">Upload a document or import a website first.</p>}
         {hits && (
           <div className="grid gap-2">
             <p className="text-xs text-muted-foreground">

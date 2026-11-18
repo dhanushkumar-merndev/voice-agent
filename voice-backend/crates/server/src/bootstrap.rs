@@ -243,6 +243,7 @@ pub async fn build_state(
 pub fn spawn_housekeeping(state: &AppState) {
     crate::services::sysmon::spawn(state);
     crate::services::voice_sync::spawn(state);
+
     let s = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -265,6 +266,7 @@ pub fn spawn_housekeeping(state: &AppState) {
             s.spend_limiter.retain_recent();
             s.spend_limiter.shrink_to_fit();
             close_abandoned_calls(&s).await;
+            crate::services::crawl::fail_interrupted(&s).await;
             crate::services::billing::charge_missed(&s).await;
             crate::services::billing::charge_rentals(&s).await;
             if let Err(e) = sqlx::query("DELETE FROM auth_sessions WHERE expires_at < now()")

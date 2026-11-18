@@ -384,6 +384,22 @@ export interface KbDocument {
   size_bytes: number | null;
   chunks: number;
   created_at: string;
+  /** The web page it was imported from (website imports). */
+  source_url: string | null;
+}
+
+export interface KbCrawl {
+  id: string;
+  url: string;
+  max_pages: number;
+  status: "crawling" | "saving" | "done" | "failed";
+  pages_found: number;
+  pages_saved: number;
+  pages_skipped: number;
+  skipped: { url: string; reason: string }[];
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
 export interface KbDocumentDetail extends Omit<KbDocument, "chunks"> {

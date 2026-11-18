@@ -36,6 +36,7 @@ rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+scraper.workspace = true
 sha2.workspace = true
 telephony.workspace = true
 uuid.workspace = true
@@ -54,6 +55,7 @@ tower-http.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 testcontainers.workspace = true
