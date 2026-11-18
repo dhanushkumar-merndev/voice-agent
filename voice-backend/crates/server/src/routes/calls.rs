@@ -583,6 +583,9 @@ struct CostTotals {
     stt_retranscribe: f64,
     review: f64,
     tts_greeting: f64,
+    tts_ivr: f64,
+    stt_voicemail: f64,
+    stt_staff: f64,
     ai: f64,
     telephony: f64,
     telephony_pending: i64,
@@ -613,6 +616,9 @@ pub async fn cost_summary(
            COALESCE(sum((cost_breakdown->>'stt_retranscribe')::float8), 0) AS stt_retranscribe, \
            COALESCE(sum((cost_breakdown->>'review')::float8), 0) AS review, \
            COALESCE(sum((cost_breakdown->>'tts_greeting')::float8), 0) AS tts_greeting, \
+           COALESCE(sum((cost_breakdown->>'tts_ivr')::float8), 0) AS tts_ivr, \
+           COALESCE(sum((cost_breakdown->>'stt_voicemail')::float8), 0) AS stt_voicemail, \
+           COALESCE(sum((cost_breakdown->>'stt_staff')::float8), 0) AS stt_staff, \
            COALESCE(sum(cost_inr), 0) AS ai, \
            COALESCE(sum(telephony_cost_inr), 0) AS telephony, \
            count(*) FILTER (WHERE answered_at IS NOT NULL AND telephony_cost_inr IS NULL) AS telephony_pending \
@@ -653,6 +659,12 @@ pub async fn cost_summary(
             "stt_retranscribe": inr(t.stt_retranscribe),
             "review": inr(t.review),
             "tts_greeting": inr(t.tts_greeting),
+            "tts_ivr": inr(t.tts_ivr),
+            "stt_voicemail": inr(t.stt_voicemail),
+            "stt_staff": inr(t.stt_staff),
+            // Anything not itemised above, so the parts always add up.
+            "other": inr((t.ai - t.stt - t.tts - t.llm - t.extraction - t.stt_retranscribe - t.review
+                - t.tts_greeting - t.tts_ivr - t.stt_voicemail - t.stt_staff).max(0.0)),
             "total": inr(t.ai),
         },
         "other": other.json(),

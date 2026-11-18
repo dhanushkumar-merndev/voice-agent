@@ -468,7 +468,9 @@ pub(crate) struct OffCallSpend {
     pub tts_cache: f64,
     /// "Edit with AI" prompt edits.
     pub prompt_edit: f64,
-    /// Both.
+    /// Knowledge bases optimised with AI (website imports, uploaded files).
+    pub kb_optimise: f64,
+    /// Everything in the ledger, whatever its kind.
     pub total: f64,
 }
 
@@ -478,6 +480,7 @@ impl OffCallSpend {
         json!({
             "tts_cache": inr(self.tts_cache),
             "prompt_edit": inr(self.prompt_edit),
+            "kb_optimise": inr(self.kb_optimise),
             "total": inr(self.total),
         })
     }
@@ -491,18 +494,22 @@ pub(crate) async fn off_call_spend(
     window: &str,
     first: NaiveDate,
 ) -> Result<OffCallSpend, AppError> {
-    let (tts_cache, prompt_edit): (f64, f64) = sqlx::query_as(&format!(
-        "SELECT COALESCE(sum(cost_inr) FILTER (WHERE kind = 'tts_cache'), 0), \
-           COALESCE(sum(cost_inr) FILTER (WHERE kind = 'prompt_edit'), 0) \
+    let (tts_cache, prompt_edit, kb_optimise, total): (f64, f64, f64, f64) =
+        sqlx::query_as(&format!(
+            "SELECT COALESCE(sum(cost_inr) FILTER (WHERE kind = 'tts_cache'), 0), \
+           COALESCE(sum(cost_inr) FILTER (WHERE kind = 'prompt_edit'), 0), \
+           COALESCE(sum(cost_inr) FILTER (WHERE kind = 'kb_optimise'), 0), \
+           COALESCE(sum(cost_inr), 0) \
          FROM spend_ledger WHERE tenant_id = $1 AND {window}"
-    ))
-    .bind(tenant.0)
-    .bind(first)
-    .fetch_one(&state.db)
-    .await?;
+        ))
+        .bind(tenant.0)
+        .bind(first)
+        .fetch_one(&state.db)
+        .await?;
     Ok(OffCallSpend {
         tts_cache,
         prompt_edit,
-        total: tts_cache + prompt_edit,
+        kb_optimise,
+        total,
     })
 }

@@ -45,24 +45,48 @@ pub async fn list_agents(State(state): State<AppState>, p: Principal) -> ApiResu
         Option<chrono::DateTime<chrono::Utc>>,
         Option<f64>,
         i64,
+        i64,
+        f64,
     );
     let usage: Vec<Usage> = sqlx::query_as(
         "SELECT agent_id, count(*), max(created_at), avg(review_score)::float8, \
-           (SELECT count(*) FROM agent_lessons l WHERE l.agent_id = c.agent_id AND l.status = 'suggested') \
+           (SELECT count(*) FROM agent_lessons l WHERE l.agent_id = c.agent_id AND l.status = 'suggested'), \
+           COALESCE(sum(charge_paise), 0)::int8, \
+           COALESCE(sum(cost_inr + COALESCE(telephony_cost_inr, 0)), 0)::float8 \
          FROM calls c WHERE tenant_id = $1 AND agent_id IS NOT NULL GROUP BY agent_id",
     )
     .bind(p.tenant.0)
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
+    // "Edit with AI" spend on each agent's prompt.
+    let edits: Vec<(uuid::Uuid, f64, i64)> = sqlx::query_as(
+        "SELECT agent_id, COALESCE(sum(cost_inr), 0)::float8, count(*) FROM spend_ledger \
+         WHERE tenant_id = $1 AND agent_id IS NOT NULL AND kind = 'prompt_edit' GROUP BY agent_id",
+    )
+    .bind(p.tenant.0)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::from)?;
+    let platform = p.is_platform();
+    let round = |v: f64| (v * 100.0).round() / 100.0;
     Ok(Json(json!({
         "agents": rows.iter().map(|a| {
             let used = usage.iter().find(|(id, ..)| *id == a.id);
+            let edit = edits.iter().find(|(id, ..)| *id == a.id);
             let mut v = serde_json::to_value(a).unwrap_or(Value::Null);
             v["calls"] = json!(used.map_or(0, |u| u.1));
             v["last_call_at"] = json!(used.and_then(|u| u.2));
             v["avg_review_score"] = json!(used.and_then(|u| u.3).map(|s| (s * 10.0).round() / 10.0));
             v["suggested_lessons"] = json!(used.map_or(0, |u| u.4));
+            // What its calls were charged (GST included), for everyone.
+            v["calls_charged_inr"] = json!(used.map_or(0.0, |u| crate::services::billing::inr(u.5)));
+            v["ai_edits"] = json!(edit.map_or(0, |e| e.2));
+            // Provider costs are the platform owner's business.
+            if platform {
+                v["calls_cost_inr"] = json!(round(used.map_or(0.0, |u| u.6)));
+                v["ai_edit_cost_inr"] = json!(round(edit.map_or(0.0, |e| e.1)));
+            }
             v
         }).collect::<Vec<_>>(),
     })))
@@ -105,8 +129,24 @@ pub async fn get_agent(
     State(state): State<AppState>,
     p: Principal,
     Path(id): Path<AgentId>,
-) -> ApiResult<Json<Agent>> {
-    Ok(Json(agents::get(&state, p.tenant, id).await?))
+) -> ApiResult<Json<Value>> {
+    let agent = agents::get(&state, p.tenant, id).await?;
+    let mut v = serde_json::to_value(&agent).unwrap_or(Value::Null);
+    let (cost, edits): (f64, i64) = sqlx::query_as(
+        "SELECT COALESCE(sum(cost_inr), 0)::float8, count(*) FROM spend_ledger \
+         WHERE tenant_id = $1 AND agent_id = $2 AND kind = 'prompt_edit'",
+    )
+    .bind(p.tenant.0)
+    .bind(id.0)
+    .fetch_one(&state.db)
+    .await
+    .map_err(AppError::from)?;
+    v["ai_edits"] = json!(edits);
+    // Provider costs are the platform owner's business.
+    if p.is_platform() {
+        v["ai_edit_cost_inr"] = json!((cost * 100.0).round() / 100.0);
+    }
+    Ok(Json(v))
 }
 
 /// `PUT /v1/agents/{id}`: replaces the agent's settings. Calls already

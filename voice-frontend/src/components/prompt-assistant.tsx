@@ -63,8 +63,21 @@ function diffLines(before: string, after: string): DiffLine[] {
  * as a diff, and copy it into the form. Nothing is saved until the person
  * presses Save changes.
  */
-export function PromptAssistant({ prompt, onApply }: { prompt: string; onApply: (prompt: string) => void }) {
+export function PromptAssistant({
+  prompt,
+  onApply,
+  agentId,
+  spentBefore,
+}: {
+  prompt: string;
+  onApply: (prompt: string) => void;
+  /** The saved agent being edited: its "Edit with AI" cost is counted on it. */
+  agentId?: string;
+  /** What "Edit with AI" cost on this agent before (platform owner only). */
+  spentBefore?: number;
+}) {
   const [open, setOpen] = useState(false);
+  const [spentNow, setSpentNow] = useState(0);
   const [instruction, setInstruction] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<(EditResult & { before: string }) | null>(null);
@@ -76,8 +89,14 @@ export function PromptAssistant({ prompt, onApply }: { prompt: string; onApply: 
     setBusy(true);
     setResult(null);
     try {
-      const r = await apiSend<EditResult>("POST", "agents/prompt-edit", { prompt, instruction: text }, EDIT_TIMEOUT_MS);
+      const r = await apiSend<EditResult>(
+        "POST",
+        "agents/prompt-edit",
+        { prompt, instruction: text, ...(agentId ? { agent_id: agentId } : {}) },
+        EDIT_TIMEOUT_MS,
+      );
       setResult({ ...r, before: prompt });
+      setSpentNow((s) => s + r.cost_inr);
     } catch (e) {
       toast.error("The AI could not edit the prompt", { description: errorMessage(e) });
     } finally {
@@ -182,6 +201,7 @@ export function PromptAssistant({ prompt, onApply }: { prompt: string; onApply: 
               )}
               {result.model}
               {result.cost_inr > 0 && ` · ₹${result.cost_inr.toFixed(2)}`}
+              {spentBefore !== undefined && ` · ₹${(spentBefore + spentNow).toFixed(2)} on this agent in all`}
             </span>
           </div>
           {tamper && (

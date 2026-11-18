@@ -34,6 +34,10 @@ pub struct EditRequest {
     pub prompt: String,
     /// What to change, in plain words.
     pub instruction: String,
+    /// The agent being edited, when it is saved already (its cost is
+    /// counted on it).
+    #[serde(default)]
+    pub agent_id: Option<uuid::Uuid>,
 }
 
 /// The suggested prompt.
@@ -125,13 +129,14 @@ pub async fn edit(
         .llm_cost(&endpoint.model, completion.usage)
         .unwrap_or(0.0);
     // Billed whatever happens next: the model already answered.
-    spend::record(
+    spend::record_for(
         &state.db,
         tenant,
         SpendKind::PromptEdit,
         &endpoint.model,
         completion.usage.prompt_tokens + completion.usage.completion_tokens,
         cost_inr,
+        req.agent_id,
     )
     .await;
     if completion.finish_reason.as_deref() == Some("length") {

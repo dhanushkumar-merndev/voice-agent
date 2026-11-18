@@ -37,10 +37,24 @@ pub async fn record(
     units: u64,
     inr: f64,
 ) {
+    record_for(db, tenant, kind, model, units, inr, None).await;
+}
+
+/// Like [`record`], for one agent (an "Edit with AI" on its prompt).
+pub async fn record_for(
+    db: &PgPool,
+    tenant: TenantId,
+    kind: SpendKind,
+    model: &str,
+    units: u64,
+    inr: f64,
+    agent: Option<uuid::Uuid>,
+) {
     record_cost(kind.as_str(), model, inr);
     let result = sqlx::query(
-        "INSERT INTO spend_ledger (id, tenant_id, kind, model, units, cost_inr) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO spend_ledger (id, tenant_id, kind, model, units, cost_inr, agent_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, \
+           (SELECT id FROM agents WHERE id = $7 AND tenant_id = $2))",
     )
     .bind(uuid::Uuid::now_v7())
     .bind(tenant.0)
@@ -48,6 +62,7 @@ pub async fn record(
     .bind(model)
     .bind(i64::try_from(units).unwrap_or(i64::MAX))
     .bind(inr.max(0.0))
+    .bind(agent)
     .execute(db)
     .await;
     if let Err(e) = result {

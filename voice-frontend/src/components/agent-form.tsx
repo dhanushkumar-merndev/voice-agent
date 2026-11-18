@@ -284,7 +284,7 @@ export function AgentForm({ agent }: { agent?: Agent }) {
             <p className="text-xs text-muted-foreground">
               Speaking rules (short replies, no URLs read aloud, the AI disclosure) are added automatically. Put long product details in a knowledge base instead.
             </p>
-            <PromptAssistant prompt={d.prompt} onApply={(p) => set("prompt", p)} />
+            <PromptAssistant prompt={d.prompt} onApply={(p) => set("prompt", p)} agentId={agent?.id} spentBefore={agent?.ai_edit_cost_inr} />
           </div>
           <div className="grid gap-2 md:col-span-2">
             <div className="flex items-center justify-between">

@@ -292,9 +292,22 @@ export interface Stats {
   charges: { total: number; per_answered_call: number | null; per_talk_minute: number | null };
   /** Real cost: platform admin only. */
   cost?: {
-    ai: { stt: number; tts: number; llm: number; extraction: number; review: number; stt_retranscribe: number; tts_greeting: number; total: number };
+    ai: {
+      stt: number;
+      tts: number;
+      llm: number;
+      extraction: number;
+      review: number;
+      stt_retranscribe: number;
+      tts_greeting: number;
+      tts_ivr?: number;
+      stt_voicemail?: number;
+      stt_staff?: number;
+      other?: number;
+      total: number;
+    };
     /** Spend that belongs to no single call. */
-    other: { tts_cache: number; prompt_edit: number; total: number };
+    other: { tts_cache: number; prompt_edit: number; kb_optimise: number; total: number };
     telephony: number;
     telephony_pending_calls: number;
     number_rental_per_month: number;
@@ -371,6 +384,13 @@ export interface Agent {
   avg_review_score?: number | null;
   /** Lessons waiting for approval. */
   suggested_lessons?: number;
+  /** What its calls were charged, GST included (list only). */
+  calls_charged_inr?: number;
+  /** What its calls cost the platform (platform owner only, list only). */
+  calls_cost_inr?: number;
+  /** "Edit with AI" runs on its prompt, and their cost (cost: platform owner only). */
+  ai_edits?: number;
+  ai_edit_cost_inr?: number;
 }
 
 export interface KnowledgeBase {

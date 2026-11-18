@@ -310,6 +310,15 @@ function CostBreakdown({ s, cost }: { s: Stats; cost: NonNullable<Stats["cost"]>
     { label: "Greeting audio", value: cost.ai.tts_greeting },
     { label: "Cached voice clips", value: cost.other.tts_cache },
     { label: "AI prompt edits", value: cost.other.prompt_edit },
+    { label: "Knowledge base optimising", value: cost.other.kb_optimise },
+    { label: "Menu (IVR) audio", value: cost.ai.tts_ivr ?? 0 },
+    { label: "Voicemail transcription", value: cost.ai.stt_voicemail ?? 0 },
+    { label: "Staff call transcription", value: cost.ai.stt_staff ?? 0 },
+    { label: "Other call AI", value: cost.ai.other ?? 0 },
+    {
+      label: "Other off-call",
+      value: Math.max(0, cost.other.total - cost.other.tts_cache - cost.other.prompt_edit - cost.other.kb_optimise),
+    },
   ]
     .filter((i) => i.value > 0)
     .sort((a, b) => b.value - a.value)

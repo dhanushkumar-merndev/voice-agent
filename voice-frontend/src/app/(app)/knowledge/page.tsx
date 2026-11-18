@@ -23,6 +23,7 @@ import type { KnowledgeBase } from "@/lib/types";
 export default function KnowledgePage() {
   const router = useRouter();
   const kbs = useApi<{ knowledge_bases: KnowledgeBase[]; embedding_model_ready: boolean }>("knowledge-bases");
+  const kbAiTotal = (kbs.data?.knowledge_bases ?? []).reduce((sum, k) => sum + (k.ai_cost_inr ?? 0), 0);
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -66,7 +67,9 @@ export default function KnowledgePage() {
     <>
       <PageHeader
         title="Knowledge bases"
-        description="Upload price lists, FAQs and brochures, or import a website. They are split into chunks, embedded (bge-m3, 1024-d) and stored in pgvector; agents search them during calls."
+        description={`Upload price lists, FAQs and brochures, or import a website. They are split into chunks, embedded (bge-m3, 1024-d) and stored in pgvector; agents search them during calls.${
+          kbAiTotal > 0 ? ` AI optimising so far: ₹${kbAiTotal.toFixed(2)} across all knowledge bases.` : ""
+        }`}
         actions={
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>

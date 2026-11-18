@@ -94,6 +94,13 @@ export default function AgentsPage() {
               <span>
                 {a.calls ?? 0} call{a.calls === 1 ? "" : "s"}
                 {a.last_call_at ? ` · last ${relative(a.last_call_at)}` : ""}
+                {(a.calls_charged_inr ?? 0) > 0 && <span title="What its calls were charged, GST included"> · ₹{(a.calls_charged_inr ?? 0).toFixed(2)} charged</span>}
+                {a.calls_cost_inr !== undefined && (a.calls_cost_inr > 0 || (a.ai_edit_cost_inr ?? 0) > 0) && (
+                  <span className="block" title="What the platform paid: calls (AI and phone) and Edit with AI, before GST">
+                    Cost ₹{a.calls_cost_inr.toFixed(2)} calls
+                    {(a.ai_edits ?? 0) > 0 && ` + ₹${(a.ai_edit_cost_inr ?? 0).toFixed(2)} Edit with AI (${a.ai_edits}×)`}
+                  </span>
+                )}
               </span>
               <div className="flex gap-2">
                 <Button asChild variant="outline" size="sm">
