@@ -150,6 +150,9 @@ export default function KnowledgePage() {
                   <p className="text-lg font-semibold tabular-nums">{bytes(k.size_bytes)}</p>
                   <p className="text-xs text-muted-foreground">uploaded</p>
                 </div>
+                {k.ai_cost_inr > 0 && (
+                  <p className="col-span-3 text-xs text-muted-foreground">AI optimising: ₹{k.ai_cost_inr.toFixed(2)} in all</p>
+                )}
               </CardContent>
             </Card>
           </Link>

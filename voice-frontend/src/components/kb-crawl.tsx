@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { relative } from "@/lib/format";
@@ -244,5 +245,89 @@ export function CrawlProgress({ kbId, restart, onProgress }: { kbId: string; res
         )}
       </CardContent>
     </Card>
+  );
+}
+
+const RESULT_LABEL: Record<KbCrawl["ai_pages"][number]["result"], string> = {
+  optimised: "Optimised",
+  kept: "Kept as read",
+  overview: "Overview written",
+  no_overview: "No overview",
+};
+
+/**
+ * What the AI has cost this knowledge base in all, with a breakdown by
+ * import and by page. Shown once any import used the AI.
+ */
+export function KbAiCost({ kbId, total }: { kbId: string; total: number }) {
+  const [open, setOpen] = useState(false);
+  const crawls = useApi<{ ai_cost_total_inr: number; crawls: KbCrawl[] }>(`knowledge-bases/${kbId}/crawls`);
+  const sum = crawls.data?.ai_cost_total_inr ?? total;
+  if (sum <= 0) return null;
+  const imports = (crawls.data?.crawls ?? []).filter((c) => c.ai_pages.length > 0 || c.ai_cost_inr > 0);
+  return (
+    <>
+      <Button variant="outline" onClick={() => setOpen(true)} title="What the AI cost, by import and page">
+        <SparklesIcon data-icon="inline-start" />
+        AI cost ₹{sum.toFixed(2)}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>AI cost: ₹{sum.toFixed(2)}</DialogTitle>
+            <DialogDescription>
+              What optimising this knowledge base&apos;s website imports cost, before GST. Searching it during calls costs nothing extra.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4">
+            {imports.map((c) => (
+              <div key={c.id} className="grid gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                  <span className="font-medium">
+                    {siteName(c.url)} · {relative(c.created_at)}
+                  </span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {c.pages_optimised} optimised · ₹{c.ai_cost_inr.toFixed(2)}
+                  </span>
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Page</TableHead>
+                      <TableHead>Result</TableHead>
+                      <TableHead className="text-right">Cost</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {c.ai_pages.map((p) => (
+                      <TableRow key={p.name}>
+                        <TableCell className="max-w-56 truncate" title={p.url}>
+                          {p.name}
+                        </TableCell>
+                        <TableCell className="whitespace-normal">
+                          <span className={cn(p.result === "kept" || p.result === "no_overview" ? "text-amber-600" : "text-emerald-600")}>
+                            {RESULT_LABEL[p.result]}
+                          </span>
+                          {p.reason && <span className="block text-xs text-muted-foreground">{p.reason}</span>}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">₹{p.cost_inr.toFixed(2)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ))}
+            {crawls.data && crawls.data.crawls.length >= 10 && (
+              <p className="text-xs text-muted-foreground">The last 10 imports are listed; the total includes every import.</p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

@@ -374,6 +374,8 @@ export interface KnowledgeBase {
   ready_documents: number;
   chunks: number;
   size_bytes: number;
+  /** AI cost of all its website imports (₹, before GST). */
+  ai_cost_inr: number;
 }
 
 export interface KbDocument {
@@ -406,6 +408,8 @@ export interface KbCrawl {
   ai_cost_inr: number;
   /** Pages kept as read, and why. */
   ai_notes: { url: string; reason: string }[];
+  /** What the AI did with each page, and its cost. */
+  ai_pages: { name: string; url: string; result: "optimised" | "kept" | "overview" | "no_overview"; reason: string | null; cost_inr: number }[];
 }
 
 export interface KbDocumentDetail extends Omit<KbDocument, "chunks"> {

@@ -87,12 +87,13 @@ pub async fn create_kb(
 /// `GET /v1/knowledge-bases`: every knowledge base with document and chunk counts.
 pub async fn list_kbs(State(state): State<AppState>, p: Principal) -> ApiResult<Json<Value>> {
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(uuid::Uuid, String, DateTime<Utc>, i64, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(uuid::Uuid, String, DateTime<Utc>, i64, i64, i64, i64, f64)> = sqlx::query_as(
         "SELECT k.id, k.name, k.created_at, \
            (SELECT count(*) FROM kb_documents d WHERE d.kb_id = k.id), \
            (SELECT count(*) FROM kb_documents d WHERE d.kb_id = k.id AND d.status = 'ready'), \
            (SELECT count(*) FROM kb_chunks c WHERE c.kb_id = k.id), \
-           (SELECT COALESCE(sum(d.size_bytes), 0)::int8 FROM kb_documents d WHERE d.kb_id = k.id) \
+           (SELECT COALESCE(sum(d.size_bytes), 0)::int8 FROM kb_documents d WHERE d.kb_id = k.id), \
+           (SELECT COALESCE(sum(c.ai_cost_inr), 0)::float8 FROM kb_crawls c WHERE c.kb_id = k.id) \
          FROM knowledge_bases k WHERE k.tenant_id = $1 ORDER BY k.created_at DESC",
     )
     .bind(p.tenant.0)
@@ -101,9 +102,9 @@ pub async fn list_kbs(State(state): State<AppState>, p: Principal) -> ApiResult<
     .map_err(AppError::from)?;
     Ok(Json(json!({
         "embedding_model_ready": state.kb.available(),
-        "knowledge_bases": rows.iter().map(|(id, name, created, docs, ready, chunks, bytes)| json!({
+        "knowledge_bases": rows.iter().map(|(id, name, created, docs, ready, chunks, bytes, ai)| json!({
             "id": id, "name": name, "created_at": created, "documents": docs,
-            "ready_documents": ready, "chunks": chunks, "size_bytes": bytes,
+            "ready_documents": ready, "chunks": chunks, "size_bytes": bytes, "ai_cost_inr": ai,
         })).collect::<Vec<_>>(),
     })))
 }
@@ -526,21 +527,31 @@ pub async fn list_crawls(
         i32,
         f64,
         Value,
+        Value,
     )> = sqlx::query_as(
         "SELECT id, url, max_pages, status, pages_found, pages_saved, pages_skipped, skipped, error, \
-           created_at, finished_at, pages_optimised, ai_cost_inr, ai_notes FROM kb_crawls \
+           created_at, finished_at, pages_optimised, ai_cost_inr, ai_notes, ai_pages FROM kb_crawls \
            WHERE kb_id = $1 ORDER BY created_at DESC LIMIT 10",
     )
     .bind(kb.0)
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
+    // Every import, not only the last 10 listed.
+    let (ai_total,): (f64,) = sqlx::query_as(
+        "SELECT COALESCE(sum(ai_cost_inr), 0)::float8 FROM kb_crawls WHERE kb_id = $1",
+    )
+    .bind(kb.0)
+    .fetch_one(&state.db)
+    .await
+    .map_err(AppError::from)?;
     Ok(Json(json!({
+        "ai_cost_total_inr": ai_total,
         "crawls": rows.into_iter().map(|r| json!({
             "id": r.0, "url": r.1, "max_pages": r.2, "status": r.3, "pages_found": r.4,
             "pages_saved": r.5, "pages_skipped": r.6, "skipped": r.7, "error": r.8,
             "created_at": r.9, "finished_at": r.10,
-            "pages_optimised": r.11, "ai_cost_inr": r.12, "ai_notes": r.13,
+            "pages_optimised": r.11, "ai_cost_inr": r.12, "ai_notes": r.13, "ai_pages": r.14,
         })).collect::<Vec<_>>(),
     })))
 }

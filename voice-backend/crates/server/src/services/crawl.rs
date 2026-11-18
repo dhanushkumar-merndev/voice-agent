@@ -612,6 +612,7 @@ async fn report(state: &AppState, job: &Job, fields: serde_json::Value) -> bool 
            pages_optimised = COALESCE(($2->>'pages_optimised')::int, pages_optimised), \
            ai_cost_inr = COALESCE(($2->>'ai_cost_inr')::float8, ai_cost_inr), \
            ai_notes = COALESCE($2->'ai_notes', ai_notes), \
+           ai_pages = COALESCE($2->'ai_pages', ai_pages), \
            skipped = COALESCE($2->'skipped', skipped), \
            error = COALESCE($2->>'error', error), \
            finished_at = CASE WHEN $2->>'status' IN ('done', 'failed') THEN now() ELSE finished_at END, \
@@ -701,6 +702,11 @@ pub async fn run(state: AppState, job: Job) {
     let mut optimised = 0usize;
     let mut ai_cost = 0.0f64;
     let mut ai_notes: Vec<serde_json::Value> = Vec::new();
+    let mut ai_pages: Vec<serde_json::Value> = Vec::new();
+    let attempted: Vec<bool> = prepared
+        .iter()
+        .map(|p| p.content_type == "text/markdown" && p.filename != "contact-and-location.md")
+        .collect();
     let rewrites: Vec<kb_optimise::Rewrite> = {
         use futures_util::stream::{self, StreamExt};
         // Owned inputs: the task is spawned, so nothing may borrow `prepared`.
@@ -743,8 +749,17 @@ pub async fn run(state: AppState, job: Job) {
         }
         all
     };
-    for (page, r) in prepared.iter_mut().zip(rewrites) {
+    for ((page, r), tried) in prepared.iter_mut().zip(rewrites).zip(attempted) {
         ai_cost += r.cost_inr;
+        if tried {
+            ai_pages.push(json!({
+                "name": page.filename,
+                "url": page.url.to_string(),
+                "result": if r.text.is_some() { "optimised" } else { "kept" },
+                "reason": r.note,
+                "cost_inr": r.cost_inr,
+            }));
+        }
         if let Some(text) = r.text {
             page.data = text.into_bytes();
         } else if let Some(note) = r.note {
@@ -763,6 +778,10 @@ pub async fn run(state: AppState, job: Job) {
         match kb_optimise::overview(&state, job.tenant, &site_name, &notes).await {
             Ok((text, cost)) => {
                 ai_cost += cost;
+                ai_pages.insert(
+                    0,
+                    json!({ "name": "business-overview.md", "url": site.to_string(), "result": "overview", "reason": null, "cost_inr": cost }),
+                );
                 let mut url = site.clone();
                 url.set_path("/");
                 url.set_query(None);
@@ -779,6 +798,10 @@ pub async fn run(state: AppState, job: Job) {
             }
             Err((why, cost)) => {
                 ai_cost += cost;
+                ai_pages.insert(
+                    0,
+                    json!({ "name": "business-overview.md", "url": site.to_string(), "result": "no_overview", "reason": why, "cost_inr": cost }),
+                );
                 ai_notes.push(json!({ "url": site.to_string(), "reason": format!("no business overview: {why}") }));
             }
         }
@@ -786,7 +809,7 @@ pub async fn run(state: AppState, job: Job) {
     if !report(
         &state,
         &job,
-        json!({ "status": "saving", "pages_optimised": optimised, "ai_cost_inr": ai_cost, "ai_notes": ai_notes }),
+        json!({ "status": "saving", "pages_optimised": optimised, "ai_cost_inr": ai_cost, "ai_notes": ai_notes, "ai_pages": ai_pages }),
     )
     .await
     {

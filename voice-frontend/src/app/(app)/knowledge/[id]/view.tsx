@@ -6,7 +6,7 @@ import { ExternalLinkIcon, EyeIcon, FileTextIcon, GlobeIcon, Loader2Icon, Search
 import { toast } from "sonner";
 
 import { ErrorAlert, LoadingBlock, PageHeader } from "@/components/common";
-import { CrawlDialog, CrawlProgress } from "@/components/kb-crawl";
+import { CrawlDialog, CrawlProgress, KbAiCost } from "@/components/kb-crawl";
 import { DocumentSheet } from "@/components/kb-document";
 import {
   AlertDialog,
@@ -113,7 +113,8 @@ export function KnowledgeBaseView({ id }: { id: string }) {
         title={kb.name}
         description={`${kb.ready_documents} ready document${kb.ready_documents === 1 ? "" : "s"} · ${kb.chunks} chunks · ${bytes(kb.size_bytes)}`}
         actions={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <KbAiCost key={kb.ai_cost_inr} kbId={kb.id} total={kb.ai_cost_inr} />
             <Button variant="outline" disabled={!ready} onClick={() => setCrawlOpen(true)}>
               <GlobeIcon data-icon="inline-start" />
               Import from website
