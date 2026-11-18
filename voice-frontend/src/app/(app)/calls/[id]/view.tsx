@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CalendarCheckIcon, CircleAlertIcon, DownloadIcon, HeadsetIcon, PhoneIncomingIcon, PhoneOffIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { CallerStars } from "@/components/caller-stars";
 import { TurnLatencyChart } from "@/components/charts";
 import { ErrorAlert, InterestBadge, LoadingBlock, PageHeader, StatusBadge } from "@/components/common";
 import { CallReviewCard } from "@/components/training";
@@ -153,6 +154,19 @@ export function CallView({ id }: { id: string }) {
         )}
         <Fact label="Language" value={languageName(c.detected_language ?? c.language)} sub={c.voice ?? undefined} />
       </div>
+
+      {c.caller_rating && (
+        <div
+          className={cn(
+            "mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-4 py-3",
+            c.caller_flagged && "border-red-500/50 bg-red-500/5",
+          )}
+        >
+          <span className="text-sm font-medium">Caller behaviour</span>
+          <CallerStars rating={c.caller_rating} size="md" showLabel />
+          {c.caller_rating_reason && <span className="text-sm text-muted-foreground">{c.caller_rating_reason}</span>}
+        </div>
+      )}
 
       {c.relay_stats && <RelayLine r={c.relay_stats} />}
 

@@ -24,7 +24,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
               <NewCallButton />
               <ThemeToggle />
             </header>
-            <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 p-4 md:p-6">
+            <main className="w-full min-w-0 flex-1 p-4 md:p-6 2xl:px-10">
               <SuspendedBanner />
               <BillingBanner />
               {children}

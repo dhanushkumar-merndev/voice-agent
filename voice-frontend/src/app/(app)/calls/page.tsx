@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChevronLeftIcon, ChevronRightIcon, PhoneCallIcon, PhoneIncomingIcon, PhoneOutgoingIcon } from "lucide-react";
 
+import { CallerStars } from "@/components/caller-stars";
 import { EmptyState, ErrorAlert, InterestBadge, LoadingBlock, Money, PageHeader, StatusBadge } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -24,7 +25,8 @@ export default function CallsPage() {
   const [direction, setDirection] = useState("all");
   const [offset, setOffset] = useState(0);
   const query = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
-  if (status !== "all") query.set("status", status);
+  if (status === "flagged") query.set("flagged", "true");
+  else if (status !== "all") query.set("status", status);
   if (agent !== "all") query.set("agent_id", agent);
   if (direction !== "all") query.set("direction", direction);
   const calls = useApi<CallList>(`calls?${query}`, {
@@ -87,6 +89,7 @@ export default function CallsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="flagged">Flagged callers</SelectItem>
                 {STATUSES.map((s) => (
                   <SelectItem key={s} value={s}>
                     {humanize(s)}
@@ -127,7 +130,10 @@ export default function CallsPage() {
                 {calls.data.calls.map((c) => (
                   <TableRow key={c.call_id} className="cursor-pointer" onClick={() => router.push(`/calls/${c.call_id}`)}>
                     <TableCell className="pl-4">
-                      <StatusBadge status={c.status} live={c.in_progress} />
+                      <div className="flex flex-col items-start gap-1">
+                        <StatusBadge status={c.status} live={c.in_progress} />
+                        <CallerStars rating={c.caller_rating} reason={c.caller_rating_reason} />
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Link href={`/calls/${c.call_id}`} className="inline-flex items-center gap-1.5 font-medium hover:underline" onClick={(e) => e.stopPropagation()}>

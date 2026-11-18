@@ -127,6 +127,8 @@ struct CallRow {
     review: Option<Value>,
     rating: Option<i16>,
     rating_note: Option<String>,
+    caller_rating: Option<i16>,
+    caller_rating_reason: Option<String>,
     charge_paise: Option<i64>,
     charge_breakdown: Option<Value>,
     direction: String,
@@ -335,73 +337,78 @@ pub async fn get_call(
         None => None,
     };
     let mut out = json!({
-        "call_id": call.id,
-        "status": call.status,
-        "to": call.to_number,
-        "lead_name": call.lead_name,
-        "agent_id": call.agent_id,
-        "agent_name": agent_name,
-        // The agent's fields at call time; values land in extracted_fields.custom.
-        "collect_fields": call.collect_fields,
-        "knowledge_base_id": call.kb_id,
-        "language": call.language,
-        "detected_language": call.detected_language,
-        "voice": call.voice,
-        "plivo_call_uuid": call.plivo_call_uuid,
-        "created_at": call.created_at,
-        "started_at": call.started_at,
-        "answered_at": call.answered_at,
-        "ended_at": call.ended_at,
-        "duration_secs": call.duration_secs,
-        "end_reason": call.end_reason,
-        "direction": call.direction,
-        "business_number": call.business_number,
-        "handled_by": call.handled_by.as_deref().unwrap_or("ai"),
-        "ivr_menu_id": call.ivr_menu_id,
-        "ivr_path": call.ivr_path,
-        "ivr_secs": call.ivr_secs,
-        "staff_id": call.user_id,
-        "staff_name": staff_name,
-        "connected_at": call.connected_at,
-        "in_progress": state.calls.get(id).is_some(),
-        "transcript": turns.iter().map(|t| json!({
-            "seq": t.seq,
-            "role": t.role,
-            "text": t.text,
-            "language": t.language,
-            "interrupted": t.interrupted,
-            // What the realtime STT heard, when re-transcription changed it.
-            "live_text": t.live_text,
-            "at": t.started_at,
-        })).collect::<Vec<_>>(),
-        "extracted_fields": call.extracted_fields,
-        "follow_ups": followups.iter().map(|(t, at)| json!({ "topic": t, "at": at })).collect::<Vec<_>>(),
-        "appointments": appointments.iter().map(|(at, mins, name, status)| json!({
-            "starts_at": at, "duration_mins": mins, "name": name, "status": status,
-        })).collect::<Vec<_>>(),
-        "recording_url": recording_url,
-        "recording_url_expires_in_secs": recording_url.as_ref().map(|_| 300),
-        "latency": {
-            "turns": latency.len(),
-            "voice_to_voice_ms": stage(latency.iter().map(|l| l.first_audio_sent_ms)),
-            "stt_final_ms": stage(latency.iter().map(|l| l.stt_final_ms)),
-            "llm_first_token_ms": stage(latency.iter().map(|l| l.llm_first_token_ms)),
-            "tts_first_byte_ms": stage(latency.iter().map(|l| l.tts_first_byte_ms)),
-            "per_turn": latency,
-        },
-        "usage": {
-            "stt_seconds": call.stt_seconds,
-            "tts_chars": call.tts_chars,
-            "llm": call.llm_usage,
-        },
-        "charge": charge_json(call.charge_paise, call.charge_breakdown.as_ref(), call.ended_at.is_some()),
-        // What the reviewer thought, and the lessons it suggested.
-        "review": call.review,
-        "lessons": lessons,
-        "rating": call.rating,
-        "rating_note": call.rating_note,
+    "call_id": call.id,
+    "status": call.status,
+    "to": call.to_number,
+    "lead_name": call.lead_name,
+    "agent_id": call.agent_id,
+    "agent_name": agent_name,
+    // The agent's fields at call time; values land in extracted_fields.custom.
+    "collect_fields": call.collect_fields,
+    "knowledge_base_id": call.kb_id,
+    "language": call.language,
+    "detected_language": call.detected_language,
+    "voice": call.voice,
+    "plivo_call_uuid": call.plivo_call_uuid,
+    "created_at": call.created_at,
+    "started_at": call.started_at,
+    "answered_at": call.answered_at,
+    "ended_at": call.ended_at,
+    "duration_secs": call.duration_secs,
+    "end_reason": call.end_reason,
+    "direction": call.direction,
+    "business_number": call.business_number,
+    "handled_by": call.handled_by.as_deref().unwrap_or("ai"),
+    "ivr_menu_id": call.ivr_menu_id,
+    "ivr_path": call.ivr_path,
+    "ivr_secs": call.ivr_secs,
+    "staff_id": call.user_id,
+    "staff_name": staff_name,
+    "connected_at": call.connected_at,
+    "in_progress": state.calls.get(id).is_some(),
+    "transcript": turns.iter().map(|t| json!({
+        "seq": t.seq,
+        "role": t.role,
+        "text": t.text,
+        "language": t.language,
+        "interrupted": t.interrupted,
+        // What the realtime STT heard, when re-transcription changed it.
+        "live_text": t.live_text,
+        "at": t.started_at,
+    })).collect::<Vec<_>>(),
+    "extracted_fields": call.extracted_fields,
+    "follow_ups": followups.iter().map(|(t, at)| json!({ "topic": t, "at": at })).collect::<Vec<_>>(),
+    "appointments": appointments.iter().map(|(at, mins, name, status)| json!({
+        "starts_at": at, "duration_mins": mins, "name": name, "status": status,
+    })).collect::<Vec<_>>(),
+    "recording_url": recording_url,
+    "recording_url_expires_in_secs": recording_url.as_ref().map(|_| 300),
+    "latency": {
+        "turns": latency.len(),
+        "voice_to_voice_ms": stage(latency.iter().map(|l| l.first_audio_sent_ms)),
+        "stt_final_ms": stage(latency.iter().map(|l| l.stt_final_ms)),
+        "llm_first_token_ms": stage(latency.iter().map(|l| l.llm_first_token_ms)),
+        "tts_first_byte_ms": stage(latency.iter().map(|l| l.tts_first_byte_ms)),
+        "per_turn": latency,
+    },
+    "usage": {
+        "stt_seconds": call.stt_seconds,
+        "tts_chars": call.tts_chars,
+        "llm": call.llm_usage,
+    },
+    "charge": charge_json(call.charge_paise, call.charge_breakdown.as_ref(), call.ended_at.is_some()),
+    // What the reviewer thought, and the lessons it suggested.
+    "review": call.review,
+    "lessons": lessons,
+    "rating": call.rating,
+    "rating_note": call.rating_note,
     });
     out["relay_stats"] = json!(call.relay_stats);
+    out["caller_rating"] = json!(call.caller_rating);
+    out["caller_rating_reason"] = json!(call.caller_rating_reason);
+    out["caller_flagged"] = json!(call
+        .caller_rating
+        .is_some_and(|r| r <= i16::from(crate::services::conduct::FLAG_AT)));
     // What the call really cost (providers, Plivo) is the platform's business.
     if p.is_platform() {
         out["cost"] = cost_json(&call, state.assets.pricing.telephony.gst_percent);
@@ -427,6 +434,8 @@ pub struct ListQuery {
     agent_id: Option<uuid::Uuid>,
     /// `inbound` or `outbound`.
     direction: Option<String>,
+    /// `true`: only callers flagged for abusive language (1-2 stars).
+    flagged: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -452,6 +461,8 @@ struct ListRow {
     agent_name: Option<String>,
     review_score: Option<i16>,
     rating: Option<i16>,
+    caller_rating: Option<i16>,
+    caller_rating_reason: Option<String>,
     charge_paise: Option<i64>,
     direction: String,
     handled_by: Option<String>,
@@ -478,7 +489,7 @@ pub async fn list_calls(
            (SELECT count(*) FROM appointments a WHERE a.call_id = c.id) AS appointments, \
            (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY l.first_audio_sent_ms) \
               FROM turn_latency l WHERE l.call_id = c.id) AS v2v_p50, \
-           c.agent_id, g.name AS agent_name, c.review_score, c.rating, c.charge_paise, \
+           c.agent_id, g.name AS agent_name, c.review_score, c.rating, c.caller_rating, c.caller_rating_reason, c.charge_paise, \
            c.direction, c.handled_by, \
            (SELECT e->>'label' FROM jsonb_array_elements(COALESCE(c.ivr_path, '[]'::jsonb)) e \
               WHERE e->>'digit' IS NOT NULL ORDER BY (e->>'at_ms')::int8 DESC LIMIT 1) AS ivr_label, \
@@ -487,6 +498,7 @@ pub async fn list_calls(
          WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.status = $2) \
            AND ($5::uuid IS NULL OR c.agent_id = $5) \
            AND ($6::text IS NULL OR c.direction = $6) \
+           AND ($7::bool IS NOT TRUE OR c.caller_rating <= 2) \
          ORDER BY c.created_at DESC LIMIT $3 OFFSET $4",
     )
     .bind(p.tenant.0)
@@ -495,6 +507,7 @@ pub async fn list_calls(
     .bind(offset)
     .bind(q.agent_id)
     .bind(q.direction.as_deref())
+    .bind(q.flagged)
     .fetch_all(&state.db)
     .await
     .map_err(AppError::from)?;
@@ -528,6 +541,8 @@ pub async fn list_calls(
                 "voice_to_voice_p50_ms": r.v2v_p50.map(|v| v.round() as i64),
                 "review_score": r.review_score,
                 "rating": r.rating,
+                "caller_rating": r.caller_rating,
+                "caller_rating_reason": r.caller_rating_reason,
                 "charge": r.charge_paise.map(billing::inr),
                 "charge_pending": r.charge_paise.is_none() && r.ended_at.is_some(),
                 "direction": r.direction,

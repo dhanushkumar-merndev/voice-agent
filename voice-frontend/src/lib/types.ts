@@ -23,6 +23,9 @@ export interface CallSummary {
   voice_to_voice_p50_ms: number | null;
   review_score: number | null;
   rating: Rating | null;
+  /** How the caller behaved, 1-5 stars (1-2: abusive language, flagged). */
+  caller_rating: number | null;
+  caller_rating_reason: string | null;
   /** What the organisation was charged, GST included; null until priced. */
   charge: number | null;
   charge_pending: boolean;
@@ -128,6 +131,10 @@ export interface CallDetail {
   lessons: Lesson[];
   rating: Rating | null;
   rating_note: string | null;
+  /** How the caller behaved, 1-5 stars (1-2: abusive language, flagged). */
+  caller_rating: number | null;
+  caller_rating_reason: string | null;
+  caller_flagged: boolean;
   latency: {
     turns: number;
     voice_to_voice_ms: Percentiles;

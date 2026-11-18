@@ -38,6 +38,12 @@ pub struct ExtractedFields {
     /// The agent's own fields (`collect_fields` of the call), by key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<serde_json::Map<String, Value>>,
+    /// How the caller behaved, 1-5 stars (see [`super::conduct`]).
+    #[serde(default)]
+    pub caller_rating: Option<u8>,
+    /// Why, in one sentence.
+    #[serde(default)]
+    pub caller_rating_reason: Option<String>,
 }
 
 /// Interest level.
@@ -59,7 +65,7 @@ fn extraction_schema(fields: &[LeadField]) -> Value {
     let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "interest_level", "budget", "preferred_language", "follow_up_date", "objections", "summary"],
+        "required": ["name", "interest_level", "budget", "preferred_language", "follow_up_date", "objections", "summary", "caller_rating", "caller_rating_reason"],
         "properties": {
             "name": nullable("string"),
             "interest_level": { "type": ["string", "null"], "enum": ["high", "medium", "low", "none", null] },
@@ -67,7 +73,9 @@ fn extraction_schema(fields: &[LeadField]) -> Value {
             "preferred_language": nullable("string"),
             "follow_up_date": nullable("string"),
             "objections": { "type": "array", "items": { "type": "string" } },
-            "summary": { "type": "string" }
+            "summary": { "type": "string" },
+            "caller_rating": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 },
+            "caller_rating_reason": nullable("string")
         }
     });
     if !fields.is_empty() {
@@ -454,10 +462,11 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
          Return only a JSON object with keys name (in English letters as normally written, never spelled out letter by letter), \
          interest_level (high|medium|low|none), budget, \
          preferred_language (BCP-47 such as en-IN, hi-IN, ta-IN: the language the caller spoke or asked for), follow_up_date (YYYY-MM-DD when a date is agreed), objections (array of strings) \
-         and summary (2-3 sentences, English). Use null when unknown. Do not invent facts.",
+         and summary (2-3 sentences, English), caller_rating and caller_rating_reason. Use null when unknown. Do not invent facts. {}",
         chrono::Utc::now()
             .with_timezone(&chrono_tz::Asia::Kolkata)
-            .format("%A %Y-%m-%d")
+            .format("%A %Y-%m-%d"),
+        super::conduct::RUBRIC,
     );
     if !fields.is_empty() {
         system.push_str(&agents::custom_instructions(&fields));
@@ -505,11 +514,28 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
                             let raw = lead.custom.take().map(Value::Object);
                             agents::clean_custom(&fields, raw.as_ref())
                         });
-                        sqlx::query("UPDATE calls SET extracted_fields = $2 WHERE id = $1")
-                            .bind(call.0)
-                            .bind(serde_json::to_value(&lead).unwrap_or(Value::Null))
-                            .execute(&state.db)
-                            .await?;
+                        let caller_text = caller_text(&turns);
+                        let gave = gave_details(&lead);
+                        let (rating, reason) = rate_caller(
+                            &caller_text,
+                            lead.caller_rating,
+                            lead.caller_rating_reason.take(),
+                            gave,
+                        );
+                        lead.caller_rating = rating;
+                        lead.caller_rating_reason = reason.clone();
+                        sqlx::query(
+                            "UPDATE calls SET extracted_fields = $2, caller_rating = $3, caller_rating_reason = $4 WHERE id = $1",
+                        )
+                        .bind(call.0)
+                        .bind(serde_json::to_value(&lead).unwrap_or(Value::Null))
+                        .bind(rating.map(i16::from))
+                        .bind(reason)
+                        .execute(&state.db)
+                        .await?;
+                        if rating.is_some_and(|r| r <= super::conduct::FLAG_AT) {
+                            tracing::info!(%call, rating, "caller flagged for abusive language");
+                        }
                         tracing::info!(%call, "lead fields extracted");
                         return Ok(());
                     }
@@ -519,7 +545,65 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
             Err(e) => last_error = e.to_string(),
         }
     }
+    // No AI rating: abusive words still flag the caller.
+    let (rating, reason) = rate_caller(&caller_text(&turns), None, None, false);
+    if rating.is_some() {
+        sqlx::query("UPDATE calls SET caller_rating = $2, caller_rating_reason = $3 WHERE id = $1")
+            .bind(call.0)
+            .bind(rating.map(i16::from))
+            .bind(reason)
+            .execute(&state.db)
+            .await?;
+    }
     Err(AppError::Internal(last_error))
+}
+
+/// Everything the caller said, one line per turn.
+fn caller_text(turns: &[(String, String)]) -> String {
+    turns
+        .iter()
+        .filter(|(role, _)| role == "user")
+        .map(|(_, t)| t.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `true` when the call produced any of the details asked for.
+fn gave_details(lead: &ExtractedFields) -> bool {
+    let custom = lead.custom.as_ref().is_some_and(|m| {
+        m.values()
+            .any(|v| !v.is_null() && v != &Value::String(String::new()))
+    });
+    custom || lead.budget.is_some() || lead.follow_up_date.is_some()
+}
+
+/// The caller's stars and the reason, from the AI's rating and the
+/// abusive-word check.
+fn rate_caller(
+    caller_text: &str,
+    ai: Option<u8>,
+    ai_reason: Option<String>,
+    gave_details: bool,
+) -> (Option<u8>, Option<String>) {
+    let abusive = super::conduct::abusive_terms(caller_text);
+    let rating = super::conduct::final_rating(ai, !abusive.is_empty(), gave_details);
+    let reason = if !abusive.is_empty() && ai.is_none_or(|a| a > super::conduct::FLAG_AT) {
+        Some(format!(
+            "Used abusive language ({} word{}){}.",
+            abusive.len(),
+            if abusive.len() == 1 { "" } else { "s" },
+            if rating == Some(2) {
+                " but gave the details asked for"
+            } else {
+                ""
+            }
+        ))
+    } else {
+        ai_reason
+            .map(|r| r.trim().chars().take(300).collect::<String>())
+            .filter(|r| !r.is_empty())
+    };
+    (rating, reason)
 }
 
 /// Adds a post-call cost (`extraction`, `stt_retranscribe`) to the call's AI
@@ -829,6 +913,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn callers_are_rated_and_abuse_flags_them() {
+        let (r, why) = rate_caller(
+            "Okay. 100 guests. Bangalore.",
+            Some(5),
+            Some("Polite.".into()),
+            true,
+        );
+        assert_eq!((r, why.as_deref()), (Some(5), Some("Polite.")));
+        // The AI missed it; the word list does not.
+        let (r, why) = rate_caller(
+            "Stop calling, chutiya. Fine, 50 guests.",
+            Some(4),
+            Some("Annoyed.".into()),
+            true,
+        );
+        assert_eq!(r, Some(2));
+        assert!(why.unwrap().contains("abusive language (1 word) but gave"));
+        let (r, _) = rate_caller("fuck off", None, None, false);
+        assert_eq!(r, Some(1));
+        assert_eq!(rate_caller("hello", None, None, false).0, None);
+    }
+
+    #[test]
     fn noise_read_as_hint_names_is_not_kept() {
         let terms = [
             "Star Growth Hub".to_owned(),
@@ -900,12 +1007,12 @@ mod tests {
     #[test]
     fn schema_lists_every_field() {
         let s = extraction_schema(&[]);
-        assert_eq!(s["required"].as_array().map(Vec::len), Some(7));
+        assert_eq!(s["required"].as_array().map(Vec::len), Some(9));
         assert!(s["properties"].get("custom").is_none());
         let city: LeadField =
             serde_json::from_value(json!({"key": "city", "label": "City"})).unwrap();
         let s = extraction_schema(&[city]);
-        assert_eq!(s["required"].as_array().map(Vec::len), Some(8));
+        assert_eq!(s["required"].as_array().map(Vec::len), Some(10));
         assert_eq!(s["properties"]["custom"]["required"], json!(["city"]));
     }
 }
