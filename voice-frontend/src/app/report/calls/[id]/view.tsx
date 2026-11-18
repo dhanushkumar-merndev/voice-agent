@@ -74,6 +74,32 @@ function Rows({ rows }: { rows: [string, string][] }) {
   );
 }
 
+/** Quotes text for a CSS `content` string. */
+function cssString(text: string) {
+  const safe = text
+    .replace(/[\\"]/g, "\\$&")
+    .replace(/[<>]/g, (ch) => `\\${ch.charCodeAt(0).toString(16)} `)
+    .replace(/[\r\n]+/g, " ");
+  return `"${safe}"`;
+}
+
+/**
+ * Our own header and footer in the printed page margins: the title at the
+ * top right and "Page 1 of 4" at the bottom right. Defining these replaces
+ * the browser's own date, title, address and page-number lines (Chrome 131+).
+ */
+function PageMargins({ title }: { title: string }) {
+  const box = "font: 8pt system-ui, sans-serif; color: #737373;";
+  return (
+    <style>{`@media print { @page {
+      @top-left { content: ""; }
+      @top-right { content: ${cssString(title)}; ${box} vertical-align: bottom; padding-bottom: 3mm; }
+      @bottom-left { content: ""; }
+      @bottom-right { content: "Page " counter(page) " of " counter(pages); ${box} vertical-align: top; padding-top: 3mm; }
+    } }`}</style>
+  );
+}
+
 function Option({ id, label, checked, onChange }: { id: string; label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <div className="flex items-center gap-2">
@@ -139,6 +165,7 @@ export function LeadReport({ id }: { id: string }) {
 
   return (
     <div className="min-h-screen bg-neutral-100 text-neutral-900 [color-scheme:light] print:bg-white">
+      <PageMargins title={`Lead report · ${name} · ${when(c.created_at)}`} />
       <div className="sticky top-0 z-10 border-b bg-white/95 backdrop-blur print:hidden">
         <div className="mx-auto flex max-w-[210mm] flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
           <Button variant="ghost" size="sm" asChild>
