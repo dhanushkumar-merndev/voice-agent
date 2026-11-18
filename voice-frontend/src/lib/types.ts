@@ -812,6 +812,8 @@ export interface Contact {
   calls: number;
   last_call_at: string | null;
   last_interest: string | null;
+  /** Campaigns this number is in. */
+  campaigns: number;
 }
 
 export interface ContactList {
@@ -838,6 +840,86 @@ export interface ContactCall {
   handled_by: string;
 }
 
-export interface ContactDetail extends Contact {
+export interface ContactDetail extends Omit<Contact, "campaigns"> {
   history: ContactCall[];
+  campaigns: {
+    lead_id: string;
+    campaign_id: string;
+    campaign_name: string;
+    status: string;
+    attempts: number;
+    quality: "hot" | "warm" | "cold" | null;
+    outcome: string | null;
+    result: { summary?: string | null; event_date?: string | null; occasion?: string | null; guests?: string | null } | null;
+    updated_at: string;
+  }[];
+}
+
+export type CampaignStatus = "draft" | "running" | "paused" | "done" | "cancelled";
+export type LeadStatus = "pending" | "calling" | "retry" | "done" | "no_answer" | "failed" | "skipped";
+
+export interface Campaign {
+  id: string;
+  name: string;
+  agent_id: string | null;
+  agent_name: string | null;
+  status: CampaignStatus;
+  /** Why it paused itself (balance ran out, agent deleted…). */
+  pause_reason: string | null;
+  max_attempts: number;
+  retry_gap_mins: number;
+  concurrency: number;
+  simulated: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  counts: Record<LeadStatus | "total" | "hot" | "warm" | "cold", number>;
+}
+
+export interface CampaignLead {
+  id: string;
+  contact_id: string | null;
+  phone: string;
+  name: string;
+  /** What the import knew: location, event_date, occasion, guests, notes… */
+  context: Record<string, string>;
+  status: LeadStatus;
+  attempts: number;
+  next_attempt_at: string | null;
+  last_attempt_at: string | null;
+  last_call_id: string | null;
+  outcome: string | null;
+  quality: "hot" | "warm" | "cold" | null;
+  result: {
+    call_id: string;
+    name: string | null;
+    location: string | null;
+    event_date: string | null;
+    occasion: string | null;
+    guests: string | null;
+    summary: string | null;
+    interest_level: string | null;
+    duration_secs: number | null;
+    fields: Record<string, unknown>;
+  } | null;
+  error: string | null;
+  updated_at: string;
+}
+
+export interface CampaignEstimate {
+  leads: number;
+  low: number;
+  high: number;
+  per_answered_call: number;
+  answer_rate: { low: number; high: number };
+  talk_secs: { low: number; high: number };
+  from_history: boolean;
+  first_round_secs: number;
+  concurrency: number;
+  max_attempts: number;
+  retry_gap_mins: number;
+  rates: { per_min: number; pulse_secs: number; gst_percent: number };
+  call_hours: { start: number; end: number; timezone: string } | null;
+  available: number | null;
+  wallet: "ok" | "tight" | "short";
 }

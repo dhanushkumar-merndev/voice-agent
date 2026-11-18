@@ -160,7 +160,7 @@ export function ContactView({ id }: { id: string }) {
         </div>
       </div>
 
-      <ContactDialog contact={c} open={editing} onOpenChange={setEditing} onSaved={(saved) => contact.setData({ ...saved, history: c.history })} />
+      <ContactDialog contact={c} open={editing} onOpenChange={setEditing} onSaved={(saved) => contact.setData({ ...saved, history: c.history, campaigns: c.campaigns })} />
     </>
   );
 }

@@ -21,7 +21,14 @@ import { PromptAssistant } from "@/components/prompt-assistant";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -29,6 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { VoicePicker } from "@/components/voice-picker";
 import { useApi } from "@/hooks/use-api";
+import { AGENT_TEMPLATES, type AgentTemplate } from "@/lib/agent-templates";
 import { apiSend, errorMessage } from "@/lib/api";
 import { humanize, languageName, toKey } from "@/lib/format";
 import type { Agent, FieldKind, KnowledgeBase, LeadField, Options } from "@/lib/types";
@@ -67,6 +75,10 @@ function toDraft(a?: Agent): Draft {
 
 // Starting points for the fields list; editable after adding.
 const FIELD_PRESETS: { label: string; fields: Omit<LeadField, "required">[] }[] = [
+  {
+    label: "Event booking (chef / catering)",
+    fields: AGENT_TEMPLATES[0].fields.map((f) => ({ key: f.key, label: f.label, description: f.description, type: f.type, options: f.options })),
+  },
   {
     label: "Real estate",
     fields: [
@@ -123,6 +135,25 @@ export function AgentForm({ agent }: { agent?: Agent }) {
       f.splice(Math.max(0, Math.min(f.length, i + by)), 0, item);
       return { ...x, fields: f };
     });
+
+  // A whole agent to start from; the knowledge base is linked when one
+  // with the business's site name exists.
+  function applyTemplate(t: AgentTemplate) {
+    const site = t.id.split("-")[0];
+    const kb = kbs.data?.knowledge_bases.find((k) => k.name.toLowerCase().includes(site));
+    setD((x) => ({
+      ...x,
+      name: t.name,
+      description: t.description,
+      prompt: t.prompt,
+      greeting: t.greeting,
+      knowledge_base_id: kb?.id ?? x.knowledge_base_id,
+      fields: t.fields.map((f) => ({ ...f, optionsText: (f.options ?? []).join(", "), keyEdited: true })),
+    }));
+    toast.success(`Filled in from "${t.label}"`, {
+      description: kb ? `Knowledge base "${kb.name}" linked. Pick a voice, then create.` : "Pick a voice and a knowledge base, then create.",
+    });
+  }
 
   // A voice made for one language cannot follow a switch to another.
   function changeLanguage(lang: string) {
@@ -189,22 +220,38 @@ export function AgentForm({ agent }: { agent?: Agent }) {
         <CardHeader>
           <CardTitle>Character</CardTitle>
           <CardDescription>Who the agent is, what the call is for and how it should handle common questions.</CardDescription>
-          {o && o.personas.length > 0 && (
+          {(!agent || (o && o.personas.length > 0)) && (
             <CardAction>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button type="button" variant="outline" size="sm">
                     <WandSparklesIcon data-icon="inline-start" />
-                    Start from a persona
+                    {agent ? "Start from a persona" : "Start from a template"}
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuLabel>Replaces the prompt</DropdownMenuLabel>
-                  {o.personas.map((p) => (
-                    <DropdownMenuItem key={p.name} onSelect={() => set("prompt", p.prompt)}>
-                      {humanize(p.name)}
-                    </DropdownMenuItem>
-                  ))}
+                <DropdownMenuContent align="end" className="max-w-80">
+                  {!agent && (
+                    <>
+                      <DropdownMenuLabel>Fills in the whole agent</DropdownMenuLabel>
+                      {AGENT_TEMPLATES.map((t) => (
+                        <DropdownMenuItem key={t.id} onSelect={() => applyTemplate(t)} className="flex-col items-start gap-0.5">
+                          <span>{t.label}</span>
+                          <span className="text-xs text-muted-foreground">{t.about}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  )}
+                  {o && o.personas.length > 0 && (
+                    <>
+                      {!agent && <DropdownMenuSeparator />}
+                      <DropdownMenuLabel>Replaces the prompt</DropdownMenuLabel>
+                      {o.personas.map((p) => (
+                        <DropdownMenuItem key={p.name} onSelect={() => set("prompt", p.prompt)}>
+                          {humanize(p.name)}
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             </CardAction>

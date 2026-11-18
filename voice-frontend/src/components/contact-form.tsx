@@ -19,7 +19,7 @@ export function ContactDialog({
   onOpenChange,
   onSaved,
 }: {
-  contact?: Contact;
+  contact?: Omit<Contact, "campaigns">;
   open: boolean;
   onOpenChange: (o: boolean) => void;
   onSaved: (c: Contact) => void;
@@ -31,7 +31,7 @@ export function ContactDialog({
   );
 }
 
-function ContactFormBody({ contact, onSaved, onDone }: { contact?: Contact; onSaved: (c: Contact) => void; onDone: () => void }) {
+function ContactFormBody({ contact, onSaved, onDone }: { contact?: Omit<Contact, "campaigns">; onSaved: (c: Contact) => void; onDone: () => void }) {
   const [phone, setPhone] = useState(contact?.phone ?? "");
   const [name, setName] = useState(contact?.name ?? "");
   const [location, setLocation] = useState(contact?.location ?? "");
