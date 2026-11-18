@@ -692,9 +692,6 @@ pub async fn run(state: AppState, job: Job) {
     let mut failed = 0usize;
     for page in prepared {
         let url = page.url.to_string();
-        if let Err(e) = kb_docs::remove_by_source(&state, job.kb, &url).await {
-            tracing::warn!(error = %e, %url, "could not replace an imported page");
-        }
         let stored = kb_docs::store(
             &state,
             job.tenant,
@@ -715,7 +712,15 @@ pub async fn run(state: AppState, job: Job) {
                     .ingest(job.tenant, job.kb, doc, &page.filename, page.data)
                     .await
                 {
-                    Ok(_) => saved += 1,
+                    Ok(_) => {
+                        saved += 1;
+                        // The new copy is ready: only now does the old one go.
+                        if let Err(e) =
+                            kb_docs::remove_by_source(&state, job.kb, &url, Some(doc)).await
+                        {
+                            tracing::warn!(error = %e, %url, "could not remove the older copy of a page");
+                        }
+                    }
                     Err(_) => failed += 1,
                 }
             }

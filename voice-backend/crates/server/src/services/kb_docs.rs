@@ -69,20 +69,24 @@ pub fn same_page_key(url: &str) -> String {
     rest.strip_prefix("www.").unwrap_or(rest).to_owned()
 }
 
-/// Deletes the documents imported from `source_url` into `kb` (before a
-/// fresh copy of the page is stored), ignoring `http(s)` and `www.`.
-/// Returns how many were removed.
+/// Deletes the documents imported from `source_url` into `kb`, ignoring
+/// `http(s)` and `www.`, except `keep` (the fresh copy, removed only once
+/// it is ready so a failed import never loses the old page). Returns how
+/// many were removed.
 pub async fn remove_by_source(
     state: &AppState,
     kb: KbId,
     source_url: &str,
+    keep: Option<DocumentId>,
 ) -> Result<usize, AppError> {
     let keys: Vec<(Option<String>,)> = sqlx::query_as(
         "DELETE FROM kb_documents WHERE kb_id = $1 AND source_url IS NOT NULL \
-           AND regexp_replace(source_url, '^https?://(www\\.)?', '') = $2 RETURNING storage_key",
+           AND regexp_replace(source_url, '^https?://(www\\.)?', '') = $2 \
+           AND ($3::uuid IS NULL OR id <> $3) RETURNING storage_key",
     )
     .bind(kb.0)
     .bind(same_page_key(source_url))
+    .bind(keep.map(|k| k.0))
     .fetch_all(&state.db)
     .await?;
     for (key,) in &keys {
