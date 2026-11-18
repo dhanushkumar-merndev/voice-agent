@@ -71,7 +71,7 @@ export default function BillingPage() {
             <StatTile
               hero
               label={balance.label}
-              value={balance.value}
+              value={<span className={balance.tone}>{balance.value}</span>}
               sub={b.mode === "prepaid" ? "Prepaid" : b.credit_limit === null ? "Postpaid" : `Postpaid · credit limit ${rupees(b.credit_limit)}`}
             />
             <StatTile

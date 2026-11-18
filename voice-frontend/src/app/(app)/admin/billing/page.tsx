@@ -387,7 +387,7 @@ export default function AdminBillingPage() {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <div className="tabular-nums">
+                          <div className={cn("tabular-nums", b.tone && `font-medium ${b.tone}`)}>
                             {b.label} {b.value}
                           </div>
                           <div className={cn("text-xs", r.account.blocked ? "text-destructive" : "text-muted-foreground")}>

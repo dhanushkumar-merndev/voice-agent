@@ -22,6 +22,7 @@ import { useApi } from "@/hooks/use-api";
 import { apiSend, errorMessage } from "@/lib/api";
 import { relative } from "@/lib/format";
 import type { BillingMode, OrgFeatures, OrgSummary } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 const FEATURES: { key: keyof OrgFeatures; label: string }[] = [
   { key: "ai", label: "AI agent calls" },
@@ -346,7 +347,9 @@ export default function OrgsPage() {
                     <TableCell className="text-right tabular-nums">{o.users}</TableCell>
                     <TableCell className="text-right tabular-nums">{o.calls_30d}</TableCell>
                     <TableCell className="hidden text-right md:table-cell">
-                      <div className="tabular-nums">{balanceLabel(o.billing).value}</div>
+                      <div className={cn("tabular-nums", balanceLabel(o.billing).tone && `font-medium ${balanceLabel(o.billing).tone}`)}>
+                        {balanceLabel(o.billing).value}
+                      </div>
                       <div className={o.billing.blocked ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
                         {o.billing.blocked ? "calls paused" : `${o.billing.mode} · ${balanceLabel(o.billing).label.toLowerCase()}`}
                       </div>

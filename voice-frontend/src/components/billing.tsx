@@ -20,11 +20,15 @@ export function pulseLabel(secs: number) {
   return `in ${secs}-second steps`;
 }
 
-/** The headline money figure for an account: balance (prepaid) or what is owed (postpaid). */
+/**
+ * The headline money figure for an account: balance (prepaid) or what is
+ * owed (postpaid). `tone` colours it: red below zero, green above.
+ */
 export function balanceLabel(a: Pick<BillingAccount, "mode" | "balance">) {
-  if (a.mode === "prepaid") return { label: "Balance", value: rupees(a.balance) };
-  if (a.balance < 0) return { label: "Owed", value: rupees(-a.balance) };
-  return { label: "In credit", value: rupees(a.balance) };
+  const tone = a.balance < 0 ? "text-destructive" : a.balance > 0 ? "text-emerald-600 dark:text-emerald-400" : "";
+  if (a.mode === "prepaid") return { label: "Balance", value: rupees(a.balance), tone };
+  if (a.balance < 0) return { label: "Owed", value: rupees(-a.balance), tone };
+  return { label: "In credit", value: rupees(a.balance), tone };
 }
 
 /** What can still be spent before calls stop. */
