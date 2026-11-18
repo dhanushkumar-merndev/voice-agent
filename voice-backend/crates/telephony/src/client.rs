@@ -154,6 +154,17 @@ impl PlivoClient {
         }
     }
 
+    /// The account's details (name, type, credit). Free; used to check keys.
+    pub async fn account(&self) -> Result<serde_json::Value, PlivoError> {
+        let resp = self
+            .http
+            .get(format!("{}/", self.base))
+            .basic_auth(&self.auth_id, Some(&self.auth_token))
+            .send()
+            .await?;
+        Ok(check(resp).await?.json().await?)
+    }
+
     /// Places an outbound call.
     pub async fn make_call(&self, params: &MakeCall<'_>) -> Result<MakeCallResponse, PlivoError> {
         let resp = self

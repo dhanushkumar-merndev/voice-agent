@@ -204,7 +204,7 @@ async fn wait_for_call(pool: &sqlx::PgPool, uuid: &str, cond: &str) -> Value {
 async fn inbound_calls_route_through_the_ivr() {
     let h = support::start_with(&[("PLIVO_AUTH_TOKEN", TOKEN)]).await;
     assert!(
-        h.state.plivo.is_none(),
+        h.state.plivo().is_none(),
         "no Plivo client: nothing may reach Plivo"
     );
     let app = h.app.clone();

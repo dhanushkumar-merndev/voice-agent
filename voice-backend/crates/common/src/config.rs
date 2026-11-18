@@ -147,6 +147,9 @@ pub struct Config {
     pub public_base_url: String,
     /// `API_KEY`, the static key required in `X-API-Key`.
     pub api_key: Secret,
+    /// `SECRETS_KEY`: 32 random bytes, base64, that encrypt the provider
+    /// keys saved in the dashboard. Without it keys can only come from env.
+    pub secrets_key: Option<Secret>,
     /// `LOG_FORMAT`.
     pub log_format: LogFormat,
     /// `PROVIDER_MODE` (`fake` is allowed only with `APP_ENV=local`).
@@ -487,6 +490,7 @@ impl Config {
                 .trim_end_matches('/')
                 .to_owned(),
             api_key: Secret::new(env.required("API_KEY")),
+            secrets_key: env.optional("SECRETS_KEY").map(Secret::new),
             log_format: env.parse_or("LOG_FORMAT", LogFormat::Json),
             provider_mode: env.parse_or("PROVIDER_MODE", ProviderMode::Sarvam),
             database: DatabaseConfig {

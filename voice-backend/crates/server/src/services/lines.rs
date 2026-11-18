@@ -19,7 +19,7 @@ use common::{
 };
 use moka::sync::Cache;
 use pipeline::LineAudio;
-use providers::tts::{self, TtsProvider};
+use providers::tts;
 use sqlx::PgPool;
 
 use super::{
@@ -36,7 +36,7 @@ pub struct LineCache {
     memory: Cache<String, Bytes>,
     db: PgPool,
     storage: Storage,
-    tts: Arc<dyn TtsProvider>,
+    live: Arc<super::live::Live>,
     pricing: Pricing,
 }
 
@@ -61,7 +61,12 @@ pub fn key(voice: &Voice, text: &str) -> String {
 
 impl LineCache {
     /// Creates the cache.
-    pub fn new(db: PgPool, storage: Storage, tts: Arc<dyn TtsProvider>, pricing: Pricing) -> Self {
+    pub fn new(
+        db: PgPool,
+        storage: Storage,
+        live: Arc<super::live::Live>,
+        pricing: Pricing,
+    ) -> Self {
         Self {
             memory: Cache::builder()
                 .weigher(|_k: &String, v: &Bytes| u32::try_from(v.len()).unwrap_or(u32::MAX))
@@ -69,7 +74,7 @@ impl LineCache {
                 .build(),
             db,
             storage,
-            tts,
+            live,
             pricing,
         }
     }
@@ -134,7 +139,7 @@ impl LineCache {
             }
         }
 
-        let audio = tts::synthesize(&*self.tts, voice, text, SYNTH_TIMEOUT)
+        let audio = tts::synthesize(&*self.live.providers().tts, voice, text, SYNTH_TIMEOUT)
             .await
             .map_err(|e| AppError::new(ErrorCode::ProviderError, format!("tts failed: {e}")))?;
         // Billed even if storing fails below: the synthesis happened.

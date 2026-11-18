@@ -72,7 +72,7 @@ fn message(body: &Value) -> &str {
 #[tokio::test]
 async fn organisations_and_roles_stay_in_their_lane() {
     let h = start_with(&[("PLIVO_FROM_NUMBER", "+918000000001")]).await;
-    assert!(h.state.plivo.is_none(), "nothing may reach Plivo");
+    assert!(h.state.plivo().is_none(), "nothing may reach Plivo");
     let app = &h.app;
     let (_, body) = login(app, "owner", "owner-pass-1").await;
     let owner = body["token"].as_str().unwrap().to_owned();

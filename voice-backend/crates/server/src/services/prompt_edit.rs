@@ -118,7 +118,7 @@ pub async fn edit(
     };
     let completion = tokio::time::timeout(
         EDIT_TIMEOUT,
-        state.providers.llm.complete(&endpoint, &request),
+        state.providers().llm.complete(&endpoint, &request),
     )
     .await
     .map_err(|_| AppError::Internal("the AI took too long; try a smaller change".into()))?

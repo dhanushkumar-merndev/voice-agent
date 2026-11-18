@@ -560,7 +560,7 @@ pub async fn review(
         if attempt == 1 {
             request.json_schema = None;
         }
-        match state.providers.llm.complete(&endpoint, &request).await {
+        match state.providers().llm.complete(&endpoint, &request).await {
             Ok(completion) => {
                 if let Some(c) = state
                     .assets

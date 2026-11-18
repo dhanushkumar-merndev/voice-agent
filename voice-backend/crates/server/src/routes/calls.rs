@@ -709,7 +709,7 @@ pub async fn hangup_call(
         }
         // Not streaming yet: hang up the ringing call, or cancel the
         // request if Plivo has not reported a call UUID yet.
-        if let Some(plivo) = &state.plivo {
+        if let Some(plivo) = &state.plivo() {
             let result = match (slot.plivo_uuid(), slot.request_uuid()) {
                 (Some(uuid), _) => Some(plivo.hangup(&uuid).await),
                 (None, Some(request)) => Some(plivo.cancel_request(&request).await),

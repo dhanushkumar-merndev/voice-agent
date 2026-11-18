@@ -154,7 +154,7 @@ pub async fn create(
     let hold = state.calls.hold_guard(call_id);
     // The caller ID is always one of the organisation's own numbers. Without
     // Plivo the request is refused further down, after it is validated.
-    let from = if simulated || state.plivo.is_none() {
+    let from = if simulated || state.plivo().is_none() {
         None
     } else {
         Some(caller_id(state, tenant, req.from.as_deref()).await?)
@@ -491,14 +491,14 @@ pub(crate) async fn prepare_ai(
     // any paid speech is made.
     if let Purpose::Dial { simulated: false } = purpose {
         check_call_hours(&cfg.call_hours)?;
-        if state.plivo.is_none() || cfg.plivo.from_number.is_none() {
+        if state.plivo().is_none() || cfg.plivo.from_number.is_none() {
             return Err(AppError::new(
                 ErrorCode::ProviderNotConfigured,
                 "Plivo is not configured (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN, PLIVO_FROM_NUMBER)",
             ));
         }
     }
-    if !state.providers.configured {
+    if !state.providers().configured {
         return Err(AppError::new(
             ErrorCode::ProviderNotConfigured,
             "SARVAM_API_KEY is not configured",
@@ -765,7 +765,7 @@ pub(crate) async fn dial(
     from: Option<&str>,
     ring_timeout: u32,
 ) -> Result<(), AppError> {
-    let (Some(plivo), Some(from)) = (&state.plivo, from) else {
+    let (Some(plivo), Some(from)) = (&state.plivo(), from) else {
         return Err(AppError::new(
             ErrorCode::ProviderNotConfigured,
             "Plivo is not configured",
@@ -823,7 +823,7 @@ pub async fn prewarm(state: AppState, slot: Arc<CallSlot>) {
         return; // inbound calls are answered at once; nothing rings
     };
     let started = Instant::now();
-    let p = &state.providers;
+    let p = state.providers();
     let mut voice = state.assets.voices.resolve(
         &params.initial_language,
         &state.config.sarvam.tts_model,
@@ -1088,7 +1088,7 @@ impl CallControl for PlivoControl {
         if self.slot.simulated {
             return;
         }
-        let (Some(plivo), Some(uuid)) = (&self.state.plivo, self.slot.plivo_uuid()) else {
+        let (Some(plivo), Some(uuid)) = (&self.state.plivo(), self.slot.plivo_uuid()) else {
             return;
         };
         if let Err(e) = plivo.hangup(&uuid).await {
@@ -1311,9 +1311,9 @@ pub(crate) async fn run_ai(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cmd_tx);
     let deps = Deps {
-        stt: state.providers.stt.clone(),
-        tts: state.providers.tts.clone(),
-        llm: state.providers.llm.clone(),
+        stt: state.providers().stt.clone(),
+        tts: state.providers().tts.clone(),
+        llm: state.providers().llm.clone(),
         vad,
         assets: state.assets.clone(),
         lines: state.lines.clone(),
@@ -1396,6 +1396,9 @@ mod tests {
             super::fill_name("Hi {name}, I'm Riya.", " Vinay "),
             "Hi Vinay, I'm Riya."
         );
-        assert_eq!(super::fill_name("Hi {name}, I'm Riya.", ""), "Hi there, I'm Riya.");
+        assert_eq!(
+            super::fill_name("Hi {name}, I'm Riya.", ""),
+            "Hi there, I'm Riya."
+        );
     }
 }

@@ -88,7 +88,7 @@ pub async fn admin_list_numbers(State(state): State<AppState>) -> ApiResult<Json
         .to_owned();
     Ok(Json(json!({
         "numbers": rows.into_iter().map(number_json).collect::<Vec<_>>(),
-        "plivo_configured": state.plivo.is_some(),
+        "plivo_configured": state.plivo().is_some(),
         "answer_url": format!("{app}/plivo/inbound"),
         "hangup_url": format!("{app}/plivo/inbound-hangup"),
     })))
@@ -243,7 +243,7 @@ pub async fn admin_connect_number(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let Some(plivo) = state.plivo.clone() else {
+    let Some(plivo) = state.plivo() else {
         return Err(
             AppError::new(ErrorCode::ProviderNotConfigured, "Plivo is not configured").into(),
         );

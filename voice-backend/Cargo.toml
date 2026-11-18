@@ -79,6 +79,7 @@ moka = { version = "0.12", features = ["sync"] }
 pdf-extract = "0.12"
 rand = "0.9"
 regex = "1"
+ring = "0.17"
 scraper = "0.24"
 url = "2"
 sha2 = "0.10"

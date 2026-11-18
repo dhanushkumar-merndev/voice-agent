@@ -691,7 +691,7 @@ pub async fn start(
     if c.agent_id.is_none() {
         return Err(bad("pick an agent for this campaign first"));
     }
-    if !c.simulated && (state.plivo.is_none() || state.config.plivo.from_number.is_none()) {
+    if !c.simulated && (state.plivo().is_none() || state.config.plivo.from_number.is_none()) {
         return Err(ApiError(AppError::new(
             ErrorCode::ProviderNotConfigured,
             "phone calls are not set up on this server (Plivo)",

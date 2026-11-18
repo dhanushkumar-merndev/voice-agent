@@ -14,6 +14,7 @@ pub mod kb;
 pub mod mcp;
 pub mod metrics;
 pub mod plivo;
+pub mod providers;
 pub mod recordings;
 pub mod stats;
 pub mod users;

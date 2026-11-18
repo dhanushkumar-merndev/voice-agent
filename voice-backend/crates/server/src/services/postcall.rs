@@ -203,7 +203,7 @@ fn only_keyterms(text: &str, keyterms: &[String]) -> bool {
 async fn retranscribe(state: &AppState, call: CallId, clips: Vec<(i32, bytes::Bytes)>) {
     use futures_util::StreamExt;
 
-    let Some(key) = &state.config.sarvam.api_key else {
+    let Some(key) = state.sarvam_key() else {
         return;
     };
     if clips.is_empty() || state.config.provider_mode == common::config::ProviderMode::Fake {
@@ -494,7 +494,7 @@ pub async fn extract(state: &AppState, call: CallId) -> Result<(), AppError> {
             // Retry without structured output in case the model rejects it.
             request.json_schema = None;
         }
-        match state.providers.llm.complete(&endpoint, &request).await {
+        match state.providers().llm.complete(&endpoint, &request).await {
             Ok(completion) => {
                 if let Some(c) = state
                     .assets
@@ -771,7 +771,7 @@ async fn plivo_cost(
     state: &AppState,
     call_uuid: &str,
 ) -> Option<(f64, Option<i32>, Option<f64>, f64)> {
-    let plivo = state.plivo.clone()?;
+    let plivo = state.plivo()?;
     for delay in [3u64, 7, 15, 35] {
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         let detail = match plivo.call_detail(call_uuid).await {
@@ -816,7 +816,7 @@ pub fn parse_fields(content: &str) -> Result<ExtractedFields, serde_json::Error>
 /// Saves the call's recording if Plivo's recording callback never arrived:
 /// after hangup, looks the recording up by call UUID and stores it.
 pub async fn recording_fallback(state: AppState, call: CallId, call_uuid: String) {
-    let Some(plivo) = state.plivo.clone() else {
+    let Some(plivo) = state.plivo() else {
         return;
     };
     for delay in [20u64, 40, 120] {
@@ -850,7 +850,7 @@ pub async fn store_recording(
     record_url: String,
     recording_id: Option<String>,
 ) {
-    let Some(plivo) = state.plivo.clone() else {
+    let Some(plivo) = state.plivo() else {
         return;
     };
     let mut audio = None;

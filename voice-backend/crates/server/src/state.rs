@@ -51,10 +51,11 @@ pub struct AppState {
     pub lifecycle: Lifecycle,
     /// Shared HTTP client (pooled, keep-alive).
     pub http: reqwest::Client,
-    /// Plivo client, when credentials are configured.
-    pub plivo: Option<PlivoClient>,
-    /// Speech and LLM providers.
-    pub providers: Providers,
+    /// Provider keys and the clients built from them; they can change
+    /// while the server runs (see [`crate::services::live`]).
+    pub live: Arc<crate::services::live::Live>,
+    /// Seals and opens provider keys saved in the dashboard.
+    pub vault: Arc<crate::services::secrets::Vault>,
     /// VAD worker pool, when the model is available.
     pub vad: Option<Arc<VadPool>>,
     /// Knowledge base.
@@ -86,4 +87,29 @@ pub struct AppState {
     pub recordings: Arc<crate::services::recordings::Recordings>,
     /// TTS voices offered in the voice picker (file + daily sync).
     pub voices: Arc<crate::services::voice_sync::LiveCatalog>,
+}
+
+impl AppState {
+    /// STT, TTS and LLM in use now.
+    pub fn providers(&self) -> Providers {
+        self.live.providers()
+    }
+
+    /// The Plivo client, when both Plivo keys are set.
+    pub fn plivo(&self) -> Option<PlivoClient> {
+        self.live.plivo()
+    }
+
+    /// The Sarvam key in use, if any.
+    pub fn sarvam_key(&self) -> Option<common::secret::Secret> {
+        self.live.keys().sarvam
+    }
+
+    /// Reads the saved keys again and swaps in new clients.
+    pub async fn reload_keys(&self) -> Result<(), common::AppError> {
+        let saved = crate::services::secrets::load(&self.db, &self.vault).await?;
+        let keys = crate::services::live::Keys::resolve(&self.config, &saved);
+        self.live.apply(&self.config, &self.http, keys);
+        Ok(())
+    }
 }

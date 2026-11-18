@@ -28,7 +28,7 @@ use crate::{
     middleware::{authenticate, track_http},
     routes::{
         admin, agents, api_keys, auth, billing, calls, campaigns, contacts, desk, health, ivr, kb,
-        mcp, metrics, plivo, recordings, stats, users, voices,
+        mcp, metrics, plivo, providers, recordings, stats, users, voices,
     },
     state::AppState,
 };
@@ -107,6 +107,17 @@ pub fn build_router(state: AppState) -> Router {
             get(billing::get_rates).put(billing::put_rates),
         )
         .route("/v1/admin/billing/overview", get(billing::overview))
+        .route("/v1/admin/providers", get(providers::get))
+        .route("/v1/admin/providers/keys", put(providers::put_keys))
+        .route(
+            "/v1/admin/providers/keys/from-env",
+            post(providers::keys_from_env),
+        )
+        .route(
+            "/v1/admin/providers/keys/{name}",
+            delete(providers::delete_key),
+        )
+        .route("/v1/admin/providers/test", post(providers::test))
         .route(
             "/v1/admin/numbers",
             get(ivr::admin_list_numbers).post(ivr::admin_add_number),

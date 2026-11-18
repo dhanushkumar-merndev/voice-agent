@@ -517,7 +517,7 @@ async fn webhook(app: &Router, path: &str, params: &[(&str, &str)]) -> String {
 #[tokio::test]
 async fn one_caller_cannot_ring_without_end() {
     let h = start_with(&[("PLIVO_AUTH_TOKEN", TOKEN)]).await;
-    assert!(h.state.plivo.is_none(), "nothing may reach Plivo");
+    assert!(h.state.plivo().is_none(), "nothing may reach Plivo");
     let app = &h.app;
 
     // A number that plays a message, in an organisation with no cap of its

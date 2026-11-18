@@ -412,7 +412,7 @@ async fn transcribe(
     language: &str,
     audio: &[u8],
 ) -> Option<String> {
-    let key = state.config.sarvam.api_key.as_ref()?;
+    let key = state.sarvam_key()?;
     if state.config.provider_mode == common::config::ProviderMode::Fake {
         return None;
     }

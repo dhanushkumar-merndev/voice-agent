@@ -249,7 +249,7 @@ async fn ask(
     };
     let completion = tokio::time::timeout(
         CALL_TIMEOUT,
-        state.providers.llm.complete(&endpoint, &request),
+        state.providers().llm.complete(&endpoint, &request),
     )
     .await
     .map_err(|_| AppError::Internal("the AI took too long".into()))?

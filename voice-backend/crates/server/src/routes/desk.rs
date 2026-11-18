@@ -220,7 +220,7 @@ pub async fn click_to_call(
     let org = auth::org_info(&state, p.tenant).await?;
     crate::services::calls::check_concurrency(&state, p.tenant, org.max_concurrent_calls)?;
     check_call_hours(&state.config.call_hours)?;
-    if state.plivo.is_none() {
+    if state.plivo().is_none() {
         return Err(
             AppError::new(ErrorCode::ProviderNotConfigured, "Plivo is not configured").into(),
         );

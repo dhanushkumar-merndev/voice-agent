@@ -45,9 +45,11 @@ impl Form {
 fn verify(state: &AppState, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Result<Form, AppError> {
     let params: Vec<(String, String)> = form_urlencoded::parse(body).into_owned().collect();
     let forbidden = |m: &str| AppError::new(ErrorCode::InvalidSignature, m.to_owned());
-    let Some(token) = &state.config.plivo.auth_token else {
+    let keys = state.live.keys();
+    let tokens = keys.plivo_tokens();
+    if tokens.is_empty() {
         return Err(forbidden("Plivo is not configured"));
-    };
+    }
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let (Some(sig), Some(nonce)) = (
         header(signature::SIGNATURE_HEADER),
@@ -57,7 +59,10 @@ fn verify(state: &AppState, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Resu
     };
     let path = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
     let url = format!("{}{path}", state.config.public_base_url);
-    if signature::verify_post(token.expose(), &url, &params, nonce, sig) {
+    if tokens
+        .iter()
+        .any(|t| signature::verify_post(t.expose(), &url, &params, nonce, sig))
+    {
         Ok(Form(params))
     } else {
         tracing::warn!(%url, "rejected webhook with invalid Plivo signature");
@@ -95,7 +100,7 @@ pub async fn answer(
         crm::call_answered(&state, id);
 
         // Record the whole call. Plivo's default time limit is 60 s.
-        if let Some(plivo) = state.plivo.clone() {
+        if let Some(plivo) = state.plivo() {
             let uuid = uuid.to_owned();
             let callback = format!("{}/plivo/recording/{id}", state.config.public_base_url);
             let limit = slot.max_duration_secs + 60;
@@ -482,7 +487,7 @@ async fn take_inbound(
     let slot = Arc::new(slot);
     state.calls.insert(slot);
     hold.keep();
-    if let Some(plivo) = state.plivo.clone() {
+    if let Some(plivo) = state.plivo() {
         let uuid = uuid.to_owned();
         let callback = format!("{}/plivo/recording/{id}", state.config.public_base_url);
         tokio::spawn(async move {

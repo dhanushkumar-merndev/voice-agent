@@ -25,7 +25,6 @@ use providers::{
     sarvam::{SarvamStt, SarvamSttConfig, SarvamTts, SarvamTtsConfig},
 };
 use sqlx::PgPool;
-use telephony::PlivoClient;
 
 use crate::{
     lifecycle::Lifecycle,
@@ -48,7 +47,12 @@ pub fn http_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-fn providers(config: &Config, http: &reqwest::Client) -> Providers {
+/// STT, TTS and LLM for `PROVIDER_MODE` and the Sarvam key in use.
+pub fn providers(
+    config: &Config,
+    http: &reqwest::Client,
+    sarvam_key: Option<&common::secret::Secret>,
+) -> Providers {
     let ms = Duration::from_millis;
     let f = config.fake;
     let fake = || Providers {
@@ -67,7 +71,7 @@ fn providers(config: &Config, http: &reqwest::Client) -> Providers {
         }),
         configured: config.provider_mode == ProviderMode::Fake,
     };
-    match (config.provider_mode, &config.sarvam.api_key) {
+    match (config.provider_mode, sarvam_key) {
         (ProviderMode::Fake, _) => {
             tracing::warn!("PROVIDER_MODE=fake: using fake STT, TTS and LLM");
             fake()
@@ -172,22 +176,29 @@ pub async fn build_state(
 ) -> AppState {
     let http = http_client();
     let storage = Storage::new(&config.s3);
-    let plivo = match (&config.plivo.auth_id, &config.plivo.auth_token) {
-        (Some(id), Some(token)) => Some(PlivoClient::new(
-            http.clone(),
-            id,
-            token.expose(),
-            &config.plivo.api_base,
-        )),
-        _ => None,
+    let vault = match crate::services::secrets::Vault::new(config.secrets_key.as_ref()) {
+        Ok(v) => v,
+        Err(e) => {
+            // main() refuses to start with a bad key; tests never set one.
+            tracing::error!("{e}");
+            crate::services::secrets::Vault::disabled()
+        }
     };
-    let providers = providers(&config, &http);
+    let saved = match crate::services::secrets::load(&db, &vault).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            tracing::error!(error = %e, "could not read saved provider keys");
+            Default::default()
+        }
+    };
+    let keys = crate::services::live::Keys::resolve(&config, &saved);
+    let live = Arc::new(crate::services::live::Live::new(&config, &http, keys));
     let vad = vad_pool(&config);
     let kb = KbService::new(db.clone(), embedder(&config).await);
     let lines = Arc::new(LineCache::new(
         db.clone(),
         storage.clone(),
-        providers.tts.clone(),
+        live.clone(),
         assets.pricing.clone(),
     ));
     let per_minute = NonZeroU32::new(config.limits.calls_per_minute).unwrap_or(NonZeroU32::MIN);
@@ -215,8 +226,8 @@ pub async fn build_state(
         metrics,
         lifecycle: Lifecycle::default(),
         http,
-        plivo,
-        providers,
+        live,
+        vault: Arc::new(vault),
         vad,
         kb,
         calls: Arc::new(CallRegistry::default()),
@@ -278,7 +289,7 @@ pub fn spawn_housekeeping(state: &AppState) {
             }
         }
     });
-    if state.plivo.is_some() {
+    {
         let s = state.clone();
         tokio::spawn(backfill_telephony_costs(s));
         // Plivo's call record can take longer than the minute waited after
@@ -307,7 +318,7 @@ pub fn spawn_housekeeping(state: &AppState) {
     }
     {
         let s = state.clone();
-        let warm = s.providers.configured && s.config.provider_mode == ProviderMode::Sarvam;
+        let warm = s.providers().configured && s.config.provider_mode == ProviderMode::Sarvam;
         tokio::spawn(async move {
             s.lines.preload(common::ids::DEFAULT_TENANT).await;
             // After preload, so audio stored on earlier runs is not redone.
@@ -316,7 +327,7 @@ pub fn spawn_housekeeping(state: &AppState) {
             }
         });
     }
-    if state.providers.configured && state.config.provider_mode == ProviderMode::Sarvam {
+    if state.providers().configured && state.config.provider_mode == ProviderMode::Sarvam {
         let s = state.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(45));
@@ -352,6 +363,9 @@ async fn close_abandoned_calls(state: &AppState) {
 
 /// Calls whose phone cost did not arrive in the minute after hang-up.
 async fn retry_telephony_costs(state: &AppState) {
+    if state.plivo().is_none() {
+        return;
+    }
     let rows: Vec<(uuid::Uuid, String)> = sqlx::query_as(
         "SELECT id, plivo_call_uuid FROM calls WHERE telephony_cost_inr IS NULL \
          AND answered_at IS NOT NULL AND plivo_call_uuid IS NOT NULL \
@@ -407,6 +421,9 @@ async fn retry_extractions(state: &AppState) {
 }
 
 async fn backfill_telephony_costs(state: AppState) {
+    if state.plivo().is_none() {
+        return;
+    }
     let rows: Result<Vec<(uuid::Uuid, String)>, _> = sqlx::query_as(
         "SELECT id, plivo_call_uuid FROM calls WHERE telephony_cost_inr IS NULL \
          AND answered_at IS NOT NULL AND ended_at IS NOT NULL AND plivo_call_uuid IS NOT NULL \

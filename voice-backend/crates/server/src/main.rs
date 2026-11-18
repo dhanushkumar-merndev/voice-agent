@@ -31,7 +31,9 @@ async fn main() -> anyhow::Result<()> {
 
     let assets = Assets::load(&config.paths.prompts_dir, &config.paths.config_dir)
         .context("loading prompts and config assets")?;
-    warn_missing_providers(&config);
+    if let Err(e) = server::services::secrets::Vault::new(config.secrets_key.as_ref()) {
+        anyhow::bail!(e);
+    }
 
     let db = common::db::connect_with_retry(&config.database, DB_STARTUP_WAIT)
         .await
@@ -57,6 +59,8 @@ async fn main() -> anyhow::Result<()> {
     let grace = Duration::from_secs(config.limits.shutdown_grace_secs);
     let addr = config.bind_addr;
     let state = bootstrap::build_state(config, assets, db, metrics).await;
+    check_saved_keys(&state).await?;
+    warn_missing_providers(&state);
     bootstrap::spawn_housekeeping(&state);
 
     let listener = TcpListener::bind(addr)
@@ -68,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
         providers = ?state.config.provider_mode,
         vad = state.vad.is_some(),
         knowledge_base = state.kb.available(),
-        plivo = state.plivo.is_some(),
+        plivo = state.plivo().is_some(),
         public_base_url = %state.config.public_base_url,
         "voice-server listening"
     );
@@ -85,17 +89,38 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Logs which provider features are unavailable because keys are missing.
-fn warn_missing_providers(config: &Config) {
-    let plivo = &config.plivo;
-    if plivo.auth_id.is_none() || plivo.auth_token.is_none() || plivo.from_number.is_none() {
-        tracing::warn!(
-            "PLIVO_AUTH_ID / PLIVO_AUTH_TOKEN / PLIVO_FROM_NUMBER not set: real calls disabled"
-        );
+/// Saved keys that cannot be opened mean SECRETS_KEY changed or is missing.
+/// Production refuses to start; elsewhere it is logged.
+async fn check_saved_keys(state: &server::state::AppState) -> anyhow::Result<()> {
+    let status = server::services::secrets::status(&state.db, &state.vault)
+        .await
+        .context("reading saved provider keys")?;
+    let unreadable: Vec<&str> = status
+        .iter()
+        .filter(|s| !s.readable)
+        .map(|s| s.name.as_str())
+        .collect();
+    if unreadable.is_empty() {
+        return Ok(());
     }
-    if config.sarvam.api_key.is_none()
-        && config.provider_mode == common::config::ProviderMode::Sarvam
-    {
-        tracing::warn!("SARVAM_API_KEY not set: STT, TTS and LLM disabled");
+    let msg = format!(
+        "saved provider keys cannot be opened ({}); SECRETS_KEY is missing or not the one they were saved with",
+        unreadable.join(", ")
+    );
+    if state.config.app_env == common::config::AppEnv::Production {
+        anyhow::bail!(msg);
+    }
+    tracing::error!("{msg}");
+    Ok(())
+}
+
+/// Logs which provider features are unavailable because keys are missing.
+fn warn_missing_providers(state: &server::state::AppState) {
+    let keys = state.live.keys();
+    if keys.plivo_id.is_none() || keys.plivo_token.is_none() {
+        tracing::warn!("Plivo keys not set (dashboard or .env): real calls disabled");
+    }
+    if keys.sarvam.is_none() && state.config.provider_mode == common::config::ProviderMode::Sarvam {
+        tracing::warn!("Sarvam key not set (dashboard or .env): STT, TTS and LLM disabled");
     }
 }
