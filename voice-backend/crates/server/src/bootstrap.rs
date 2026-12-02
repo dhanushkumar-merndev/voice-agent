@@ -104,6 +104,7 @@ pub fn pipeline_settings(config: &Config) -> PipelineSettings {
         barge_in_threshold: p.barge_in_vad_threshold,
         barge_in_talk: Duration::from_millis(u64::from(p.barge_in_talk_ms)),
         eager_llm: p.eager_llm,
+        input_agc: p.input_agc,
         silence_reprompt: Duration::from_secs(u64::from(p.silence_reprompt_secs)),
         ack_wait: Duration::from_millis(u64::from(p.ack_wait_ms)),
         late_reply: Duration::from_millis(u64::from(p.late_reply_ms)),

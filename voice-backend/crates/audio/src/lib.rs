@@ -8,6 +8,7 @@
 //! Everything works on borrowed slices or [`bytes::Bytes`]; the hot path
 //! does no per-sample allocation.
 
+pub mod agc;
 pub mod frame;
 pub mod mulaw;
 pub mod preroll;

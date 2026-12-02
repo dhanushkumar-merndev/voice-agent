@@ -89,6 +89,7 @@ fn settings() -> PipelineSettings {
         barge_in_threshold: 0.5,
         barge_in_talk: Duration::from_millis(300),
         eager_llm: false,
+        input_agc: true,
         silence_reprompt: Duration::from_secs(30),
         ack_wait: Duration::ZERO,
         late_reply: Duration::ZERO,
@@ -830,9 +831,11 @@ async fn tone_tags_change_the_voice_and_are_not_spoken() {
             .find(|(s, _)| s.contains(needle))
             .map(|(_, p)| *p)
     };
-    // [happy] plays as neutral (the upbeat voice sounded over the top).
-    assert!((pace_of("Lovely").unwrap() - 1.0).abs() < 1e-6, "{paces:?}");
-    assert!((pace_of("can't help").unwrap() - 1.0).abs() < 1e-6, "{paces:?}");
+    // [happy] plays as neutral (the upbeat voice sounded over the top), and
+    // [serious] keeps the language's pace (whatever voices.toml sets).
+    let base = paces[0];
+    assert!((pace_of("Lovely").unwrap() - base).abs() < 1e-6, "{paces:?}");
+    assert!((pace_of("can't help").unwrap() - base).abs() < 1e-6, "{paces:?}");
     h.audio(false, 600).await;
     h.hangup_and_wait().await;
 }

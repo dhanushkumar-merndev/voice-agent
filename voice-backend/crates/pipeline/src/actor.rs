@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-use audio::{preroll::PreRoll, FRAME_SAMPLES};
+use audio::{agc::Agc, preroll::PreRoll, FRAME_SAMPLES};
 use bytes::Bytes;
 use chrono::Utc;
 use common::{
@@ -285,6 +285,7 @@ pub async fn run_call(
         last_voiced: None,
         gate_open: false,
         preroll: PreRoll::new(PREROLL_FRAMES),
+        agc: Agc::default(),
         pending_user: String::new(),
         speech_end_at: None,
         stt_final_at: None,
@@ -383,6 +384,8 @@ struct Actor {
     last_voiced: Option<Instant>,
     gate_open: bool,
     preroll: PreRoll,
+    /// Raises a quiet caller before VAD and STT (`Settings::input_agc`).
+    agc: Agc,
     pending_user: String,
     speech_end_at: Option<Instant>,
     stt_final_at: Option<Instant>,
@@ -995,6 +998,13 @@ impl Actor {
     fn on_media(&mut self, m: MediaIn) {
         match m {
             MediaIn::Audio(frame) => {
+                let frame = if self.s.input_agc {
+                    let mut f = frame.to_vec();
+                    self.agc.process(&mut f);
+                    Bytes::from(f)
+                } else {
+                    frame
+                };
                 self.vad.push(frame.clone());
                 if self.gate_open {
                     self.stt_audio(frame);

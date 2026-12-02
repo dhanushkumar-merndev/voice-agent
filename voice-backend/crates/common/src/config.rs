@@ -340,6 +340,9 @@ pub struct PipelineConfig {
     pub vad_threshold: f32,
     /// `BARGE_IN_MIN_MS`: caller speech needed to interrupt the agent.
     pub barge_in_min_ms: u32,
+    /// `INPUT_AGC`: raise a quiet caller's voice (up to 4x) before voice
+    /// detection and speech-to-text. On by default.
+    pub input_agc: bool,
     /// `BARGE_IN_VAD_THRESHOLD`: speech probability that counts towards an
     /// interruption, stricter than `VAD_THRESHOLD` so background voices and
     /// line noise don't stop the agent.
@@ -567,6 +570,7 @@ impl Config {
                 barge_in_vad_threshold: env.parse_or("BARGE_IN_VAD_THRESHOLD", 0.7),
                 barge_in_talk_ms: env.parse_or("BARGE_IN_TALK_MS", 2000),
                 eager_llm: env.flag_or("EAGER_LLM", false),
+                input_agc: env.flag_or("INPUT_AGC", true),
                 silence_reprompt_secs: env.parse_or("SILENCE_REPROMPT_SECS", 5),
                 ack_wait_ms: env.parse_or("ACK_WAIT_MS", 800),
                 late_reply_ms: env.parse_or("LATE_REPLY_MS", 2000),

@@ -109,6 +109,9 @@ pub struct PipelineSettings {
     pub barge_in_talk: Duration,
     /// Start the LLM on a stable partial transcript.
     pub eager_llm: bool,
+    /// Raise a quiet caller (earbuds, phone held away) before voice
+    /// detection and speech-to-text (see `audio::agc`).
+    pub input_agc: bool,
     /// Caller silence before a re-prompt.
     pub silence_reprompt: Duration,
     /// Extra wait before answering a caller who said only "yes" or "hmm".
