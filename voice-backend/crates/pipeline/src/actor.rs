@@ -59,8 +59,6 @@ const EAGER_STABLE: Duration = Duration::from_millis(150);
 /// characters means the caller had only paused: their earlier words and
 /// the next utterance are merged into one turn instead.
 const CONTINUATION_MAX_CHARS: usize = 12;
-/// Reply clauses up to this long are cached after their first synthesis.
-const LEARN_MAX_CHARS: usize = 40;
 /// Minimum STT language confidence to switch voices.
 const LANGUAGE_CONFIDENCE: f32 = 0.6;
 /// Caller turns in a row in another language before a second automatic switch.
@@ -113,16 +111,18 @@ const STOP_WORDS: &[&str] = &[
 
 /// Whether caller speech over the agent is an interruption. `firm_ms` is
 /// how long they have spoken clearly; `partial` is the transcript so far.
-/// "Wait" or "no" interrupts after `min_ms`, other speech after `talk_ms`;
-/// "yeah", "hmm" and short or unclear sounds let the agent carry on.
+/// Fillers ("ok", "haan", "accha", "hmm") never interrupt. Real words do as
+/// soon as the transcript shows them, like a person stopping mid-sentence
+/// when the other side starts talking. Before any transcript, only
+/// `talk_ms` of clear voice interrupts, so noise and coughs do not.
 fn interrupts(partial: Option<&str>, firm_ms: u32, min_ms: u32, talk_ms: u32) -> bool {
-    if firm_ms < min_ms {
-        return false;
-    }
     match partial.map(normalize).filter(|p| !p.is_empty()) {
         Some(p) if is_backchannel(&p) => false,
         Some(p) if STOP_WORDS.iter().any(|w| normalize(w) == p) => true,
-        _ => firm_ms >= talk_ms.max(min_ms),
+        // "I", "so", "uh": wait for the next word (or sustained voice).
+        Some(p) if is_fragment(&p) => firm_ms >= talk_ms.max(min_ms),
+        Some(_) => true,
+        None => firm_ms >= talk_ms.max(min_ms),
     }
 }
 
@@ -489,6 +489,19 @@ const BACKCHANNEL_WORDS: &[&str] = &[
     "great",
     "good",
     "cool",
+    "okie",
+    "oki",
+    "okk",
+    "okkk",
+    "ohk",
+    "hmmm",
+    "mmm",
+    "uhm",
+    "achhe",
+    "acche",
+    "achcha",
+    "achchha",
+    "acchae",
     "hello",
     "hi",
     "hey",
@@ -591,7 +604,8 @@ const BACKCHANNEL_MAX_WORDS: usize = 3;
 /// them instead of answering "sorry, say that again?".
 const FRAGMENT_WORDS: &[&str] = &[
     "i", "and", "but", "however", "so", "um", "uh", "umm", "the", "a", "well", "actually", "also",
-    "then", "because", "like", "if", "or", "what", "my", "we", "it",
+    "then", "because", "like", "if", "or", "what", "my", "we", "it", "mean", "basically",
+    "matlab", "toh", "to", "aur", "wo", "woh", "ki", "मतलब", "तो", "और", "वो",
 ];
 
 /// Sounds, not words: "aa", "uh", a Kannada/Tamil "amma" said while
@@ -608,7 +622,8 @@ fn is_fragment(text: &str) -> bool {
     let filler = |w: &&str| FILLER_WORDS.contains(w);
     match words.as_slice() {
         [w] => FRAGMENT_WORDS.contains(w) || filler(w),
-        ws => ws.len() <= 3 && ws.iter().all(filler),
+        // "I mean", "so like", "matlab wo": only the start of a sentence.
+        ws => ws.len() <= 3 && ws.iter().all(|w| FRAGMENT_WORDS.contains(w) || filler(w)),
     }
 }
 
@@ -1629,27 +1644,11 @@ impl Actor {
                     tracing::info!(call = %self.p.call_id, %lang, "reply script changed the language");
                     self.switch_pinned(lang.to_owned(), "script").await;
                 }
-                let id = match self.deps.lines.get(&self.voice, &text) {
-                    Some(audio) => {
-                        // A common phrase: no TTS round trip, nothing billed.
-                        if let Some(t) = self.turn.as_mut() {
-                            t.marks.tts_first.get_or_insert_with(Instant::now);
-                        }
-                        let chars = text.chars().count() as u64;
-                        self.outcome.tts_cached_chars += chars;
-                        metrics::counter!("voice_tts_cache_hits_total").increment(1);
-                        metrics::counter!("voice_tts_cached_chars_total").increment(chars);
-                        self.play_clip(audio, Owner::Turn(turn_id)).await
-                    }
-                    None => {
-                        let id = self.speak_text(text.clone(), Owner::Turn(turn_id)).await;
-                        if self.learnable(&text) {
-                            self.learning
-                                .insert(id, (self.voice.clone(), text.clone(), Vec::new()));
-                        }
-                        id
-                    }
-                };
+                // Always spoken fresh. A saved clip of a short phrase ("ठीक है,")
+                // came from another take, and spliced into a live reply it
+                // sounded like a second speaker (2026-12-01). Saved clips stay
+                // for the fixed lines: notice, greeting, fillers.
+                let id = self.speak_text(text.clone(), Owner::Turn(turn_id)).await;
                 if let Some(t) = self.turn.as_mut() {
                     t.clauses.push((id, text));
                 }
@@ -1911,15 +1910,6 @@ impl Actor {
                 }
             }
         }
-    }
-
-    /// Whether a reply clause is worth caching: short, generic phrasing. Text
-    /// with digits or the lead's name is call-specific, so it is skipped.
-    fn learnable(&self, text: &str) -> bool {
-        let name = self.p.lead_name.trim().to_lowercase();
-        text.chars().count() <= LEARN_MAX_CHARS
-            && !text.chars().any(|c| c.is_numeric())
-            && (name.is_empty() || !text.to_lowercase().contains(&name))
     }
 
     /// TTS failed (socket closed, fatal error or stalled): resend the
@@ -2653,17 +2643,23 @@ mod tests {
 
     #[test]
     fn only_clear_speech_interrupts_the_agent() {
-        // Too short, or only "yeah" / "hmm": keep talking.
-        assert!(!interrupts(Some("can you tell me"), 300, 500, 2000));
+        // Fillers never stop the agent, however long.
         assert!(!interrupts(Some("yeah okay"), 3000, 500, 2000));
         assert!(!interrupts(Some("hmm"), 3000, 500, 2000));
-        // "Wait" / "no" at once.
-        assert!(interrupts(Some("Wait"), 500, 500, 2000));
-        assert!(interrupts(Some("ಬೇಡ"), 500, 500, 2000));
-        // Anything else only after two seconds of clear speech.
-        assert!(!interrupts(Some("can you tell me"), 1500, 500, 2000));
+        assert!(!interrupts(Some("okie"), 3000, 500, 2000));
+        assert!(!interrupts(Some("haan accha"), 3000, 500, 2000));
+        assert!(!interrupts(Some("ಹೌದು ಸರಿ"), 3000, 500, 2000));
+        // Real words stop it at once.
+        assert!(interrupts(Some("can you tell me"), 0, 500, 2000));
+        assert!(interrupts(Some("Wait"), 0, 500, 2000));
+        assert!(interrupts(Some("ಬೇಡ"), 0, 500, 2000));
+        assert!(interrupts(Some("kitna price hai"), 100, 500, 2000));
+        // A lone "I", "I mean" or no transcript yet: only sustained clear voice.
+        assert!(!interrupts(Some("I"), 1500, 500, 2000));
+        assert!(!interrupts(Some("I mean,"), 1500, 500, 2000));
+        assert!(!interrupts(Some("matlab wo"), 1500, 500, 2000));
+        assert!(interrupts(Some("I mean, how much"), 100, 500, 2000));
         assert!(!interrupts(None, 1500, 500, 2000));
-        assert!(interrupts(Some("can you tell me"), 2000, 500, 2000));
         assert!(interrupts(None, 2000, 500, 2000));
     }
 

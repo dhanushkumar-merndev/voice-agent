@@ -20,7 +20,8 @@ fallback_language = "en-IN"
 # once, in that language, the moment the call switches to the voice; the
 # model is then told its new name.
 [languages."en-IN"]
-speaker = "zarina_en_conversation"
+speaker = "aparna_en_edtech"
+pace = 1.1
 
 [languages."hi-IN"]
 speaker = "aparna_hi_customer"
@@ -34,9 +35,7 @@ intro = "நான் கோகுல், இனி நான் உங்கள
 speaker = "pooja_te_conversation"
 
 [languages."kn-IN"]
-speaker = "chetan_kn_conversation"
-name = "Chetan"
-intro = "ನಾನು ಚೇತನ್, ಇನ್ನು ಮುಂದೆ ನಾನು ನಿಮ್ಮ ಜೊತೆ ಮಾತಾಡ್ತೀನಿ."
+speaker = "chaitra_kn_conversation"
 
 [languages."mr-IN"]
 speaker = "ishita_mr_conversational"

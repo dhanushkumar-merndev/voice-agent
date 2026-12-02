@@ -90,7 +90,9 @@ const REPLY_CHECKLIST: &str = "\n\nEVERY REPLY (most important):\
 \"[serious] Sorry, I can't help with that one. Which day suits you?\"\
 \n2. Be brief: one or two short sentences, under 25 words. When the caller asks you to explain something, up to three short sentences. Answer only what was asked and always finish your sentence. If you ask something, that question is the last sentence; then stop.\
 \n3. Reply in the caller's language, in its native script. Hindi, Tamil or another Indian language typed in English letters \
-(\"kal subah free hai kya\") is still that language: reply in its script (Hindi in Devanagari).";
+(\"kal subah free hai kya\") is still that language: reply in its script (Hindi in Devanagari).\
+\n4. Write every amount, count, date and time in digits, in every language: \"₹45,000\", \"55 मेहमान\", \"5 दिसंबर\", \"11:30\". \
+Never spell numbers out in words: the voice reads digits correctly, and words like \"चालीस पांच हजार\" come out wrong.";
 
 /// Markers that untrusted text must not contain: chat-template control
 /// tokens (they could start a fake system message) and the tags that fence

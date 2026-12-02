@@ -978,8 +978,10 @@ pub async fn warm_llm(state: &AppState) {
 const MAX_GREETING_CHARS: usize = 130;
 
 /// How much faster than the language's normal voice the AI and recording
-/// notice is spoken.
-const DISCLOSURE_PACE: f32 = 1.15;
+/// notice is spoken. 1.0: the same pace as the greeting after it, so the
+/// call opens in one steady voice (a faster notice sounded like a different
+/// speaker, 2026-12-01).
+const DISCLOSURE_PACE: f32 = 1.0;
 
 /// The voice of the AI and recording notice: the language's neutral
 /// default voice, a little faster, the same for every agent.

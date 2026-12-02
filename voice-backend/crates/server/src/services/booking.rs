@@ -365,8 +365,15 @@ pub fn date_line(today: NaiveDate, days: i64) -> String {
             format!("{} {d}{label}", d.weekday_name())
         })
         .collect();
+    // Models get leap years wrong: on 2026-12-01 a caller's "29 February"
+    // was accepted for 2027, which has none.
+    let leap = (today.year()..today.year() + 8)
+        .filter_map(|y| NaiveDate::from_ymd_opt(y, 2, 29))
+        .find(|d| *d > today)
+        .map(|d| format!(" The next 29 February is in {}.", d.year()))
+        .unwrap_or_default();
     format!(
-        "{} {today}. Next days: {}",
+        "{} {today}. Next days: {}.{leap}",
         today.weekday_name(),
         next.join(", ")
     )
@@ -532,7 +539,11 @@ mod tests {
         let line = date_line(today, 14);
         assert!(line.starts_with("Thursday 2026-10-29. Next days: Friday 2026-10-30 (tomorrow)"));
         assert!(line.contains("Saturday 2026-11-07"));
-        assert!(line.ends_with("Thursday 2026-11-12"));
+        assert!(line.contains("Thursday 2026-11-12."));
+        assert!(line.ends_with("The next 29 February is in 2028."));
+        // On the day itself, the next one is four years on.
+        let leap_day = NaiveDate::from_ymd_opt(2028, 2, 29).unwrap();
+        assert!(date_line(leap_day, 1).ends_with("The next 29 February is in 2032."));
     }
 
     #[test]

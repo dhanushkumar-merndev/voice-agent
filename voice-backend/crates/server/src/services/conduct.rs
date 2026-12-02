@@ -206,9 +206,11 @@ pub fn final_rating(ai: Option<u8>, abusive: bool, gave_details: bool) -> Option
             _ => 1,
         });
     }
-    // The AI called it vulgar but no word list hit: trust it (other
-    // languages, spellings the list does not know).
-    ai
+    // 1-2 stars mean vulgar or abusive words. With no word list hit the AI
+    // is guessing from tone: a curt "No." was flagged abusive on 2026-12-01.
+    // Calls are English, Hindi or Kannada, which the list covers, so the
+    // lowest such a caller gets is 3 (rude, without vulgar words).
+    ai.map(|r| r.max(3))
 }
 
 #[cfg(test)]
@@ -245,5 +247,7 @@ mod tests {
         assert_eq!(final_rating(Some(4), false, true), Some(4));
         assert_eq!(final_rating(Some(9), false, true), None);
         assert_eq!(final_rating(None, false, true), None);
+        assert_eq!(final_rating(Some(2), false, true), Some(3));
+        assert_eq!(final_rating(Some(1), false, false), Some(3));
     }
 }

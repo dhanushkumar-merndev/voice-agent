@@ -380,7 +380,9 @@ impl Tone {
         match self {
             Self::Neutral => 1.0,
             Self::Happy => 1.05,
-            Self::Serious => 0.95,
+            // Same pace as neutral: a slower "serious" clause made the voice
+            // sound like it changed mid-call (2026-12-01).
+            Self::Serious => 1.0,
         }
     }
 }
@@ -842,10 +844,10 @@ mod tests {
         let happy = voices.resolve_tone("en-IN", m, None, Tone::Happy);
         assert_eq!(happy.speaker, "simran_en_customer");
         assert!((happy.pace - 1.1).abs() < 1e-6);
-        // No serious entry: same speaker, slower.
+        // No serious entry: same speaker and pace (one steady voice).
         let serious = voices.resolve_tone("en-IN", m, None, Tone::Serious);
         assert_eq!(serious.speaker, "simran_en_conversation");
-        assert!(serious.pace < 1.0);
+        assert!((serious.pace - 1.0).abs() < 1e-6);
 
         // One voice in Tamil: tones only change the pace.
         let ta = voices.resolve_tone("ta-IN", m, None, Tone::Happy);

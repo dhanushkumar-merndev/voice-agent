@@ -61,6 +61,10 @@ static UNSPEAKABLE: LazyLock<Regex> = LazyLock::new(|| {
 /// sent whole: TTS speaks each clause as its own utterance, so a split at
 /// "A plot, estate, villa, | or still exploring?" sounds broken.
 const COMMA_SPLIT_WORDS: usize = 12;
+/// A sentence shorter than this ("Noted.", "Okay, sure.") is not sent to
+/// TTS alone: it played before the next sentence was ready, leaving a
+/// 0.4-0.7 s gap mid-reply (2026-12-01). It goes out with the next one.
+const MIN_SENTENCE_WORDS: usize = 4;
 
 /// Tone tags ("[happy]") that slipped past the turn's leading-tag reader.
 static TONE_TAG: LazyLock<Regex> = LazyLock::new(|| {
@@ -125,10 +129,8 @@ impl Shaper {
             // Keep whole clauses before the match, drop the rest.
             let before = self.pending[..m.start()].to_owned();
             self.pending.clear();
-            let mut head = before;
-            while let Some(end) = next_boundary(&head, true) {
-                let clause: String = head.drain(..end).collect();
-                if !self.emit(&clause, &mut out) {
+            if let Some(end) = last_sentence_end(&before) {
+                if !self.emit(&before[..end], &mut out) {
                     return out;
                 }
             }
@@ -154,8 +156,16 @@ impl Shaper {
             return out;
         }
         let rest = std::mem::take(&mut self.pending);
-        if truncated && self.emitted_chars > 0 {
-            return out;
+        if truncated {
+            // Whole sentences still held back (a short one waits for the
+            // next) are spoken; the cut-off words after them are not.
+            if let Some(end) = last_sentence_end(&rest) {
+                self.emit(&rest[..end], &mut out);
+                return out;
+            }
+            if self.emitted_chars > 0 {
+                return out;
+            }
         }
         self.emit(&with_full_stop(&sanitize(&rest)), &mut out);
         out
@@ -215,6 +225,18 @@ fn ends_sentence(clause: &str) -> bool {
     !t.ends_with("..") && t.ends_with(['.', '?', '!', '।', '॥'])
 }
 
+/// End of the last whole sentence in `s` (a terminal followed by space).
+fn last_sentence_end(s: &str) -> Option<usize> {
+    let mut end = None;
+    let mut iter = s.char_indices().peekable();
+    while let Some((i, c)) = iter.next() {
+        if is_terminal(c) && iter.peek().is_some_and(|(_, n)| n.is_whitespace()) {
+            end = Some(i + c.len_utf8());
+        }
+    }
+    end
+}
+
 fn is_terminal(c: char) -> bool {
     matches!(c, '.' | '?' | '!' | '।' | '॥' | '\n')
 }
@@ -232,7 +254,10 @@ fn next_boundary(s: &str, at_end: bool) -> Option<usize> {
             in_word = true;
             words += 1;
         }
-        let candidate = is_terminal(c) || (c == ',' && words >= COMMA_SPLIT_WORDS);
+        let terminal = is_terminal(c) && (words >= MIN_SENTENCE_WORDS || c == '\n');
+        // At the end of the text a short sentence still ends a clause.
+        let last = is_terminal(c) && at_end && iter.peek().is_none();
+        let candidate = terminal || last || (c == ',' && words >= COMMA_SPLIT_WORDS);
         if !candidate {
             continue;
         }
@@ -351,11 +376,13 @@ mod tests {
     #[test]
     fn english_clauses_stream_early() {
         let mut s = Shaper::new(250, 4000);
-        assert!(s.push("Sure! We help").clauses == vec!["Sure!".to_owned()]);
+        // "Sure!" alone would play before the next sentence is ready: it
+        // goes out with it.
+        assert!(s.push("Sure! We help").clauses.is_empty());
         let out = s.push(" clinics get more patients, through ads. Which");
         assert_eq!(
             out.clauses,
-            vec!["We help clinics get more patients, through ads."]
+            vec!["Sure! We help clinics get more patients, through ads."]
         );
         assert_eq!(s.finish(false).clauses, vec!["Which."]);
     }
@@ -370,8 +397,7 @@ mod tests {
         assert_eq!(
             c,
             vec![
-                "Good.",
-                "What kind of property are you looking for?",
+                "Good. What kind of property are you looking for?",
                 "A plot, estate, villa, or still exploring?"
             ]
         );
@@ -396,7 +422,7 @@ mod tests {
     #[test]
     fn an_unfinished_ending_gets_a_full_stop() {
         let (c, _) = run(&["Sure. We can arrange a visit on Saturday,"], 250, 4000);
-        assert_eq!(c, vec!["Sure.", "We can arrange a visit on Saturday."]);
+        assert_eq!(c, vec!["Sure. We can arrange a visit on Saturday."]);
         let (c, _) = run(&["Is that okay?"], 250, 4000);
         assert_eq!(c, vec!["Is that okay?"]);
     }
@@ -405,6 +431,9 @@ mod tests {
     fn short_comma_does_not_split_and_decimals_survive() {
         let (c, _) = run(&["Yes, it costs 2.5 lakh. Okay?"], 250, 4000);
         assert_eq!(c, vec!["Yes, it costs 2.5 lakh.", "Okay?"]);
+        // A short last sentence still ends the reply.
+        let (c, _) = run(&["Noted."], 250, 4000);
+        assert_eq!(c, vec!["Noted."]);
     }
 
     #[test]
@@ -416,9 +445,7 @@ mod tests {
         assert_eq!(
             out.clauses,
             vec![
-                "Got it.",
-                "Hmm...",
-                "we help clinics with ads.",
+                "Got it. Hmm... we help clinics with ads.",
                 "It works well, really well, for many."
             ]
         );
@@ -427,24 +454,23 @@ mod tests {
     }
 
     #[test]
-    fn ellipsis_pause_is_its_own_clause() {
+    fn short_openers_and_pauses_go_with_the_next_words() {
         let (c, _) = run(
             &["Hmm... let me", " think. So we can... actually, yes."],
             250,
             4000,
         );
-        assert_eq!(
-            c,
-            vec!["Hmm...", "let me think.", "So we can...", "actually, yes."]
-        );
+        assert_eq!(c, vec!["Hmm... let me think.", "So we can... actually, yes."]);
+        let (c, _) = run(&["Noted. That is 15 January 2027. How many guests?"], 250, 4000);
+        assert_eq!(c, vec!["Noted. That is 15 January 2027.", "How many guests?"]);
     }
 
     #[test]
     fn hindi_danda_and_tamil() {
         let (c, _) = run(&["जी हाँ। हम आपकी मदद", " कर सकते हैं। क्या आप"], 250, 4000);
-        assert_eq!(c, vec!["जी हाँ।", "हम आपकी मदद कर सकते हैं।", "क्या आप."]);
+        assert_eq!(c, vec!["जी हाँ। हम आपकी मदद कर सकते हैं।", "क्या आप."]);
         let (t, _) = run(&["வணக்கம். உங்களுக்கு எப்படி உதவலாம்?"], 250, 4000);
-        assert_eq!(t, vec!["வணக்கம்.", "உங்களுக்கு எப்படி உதவலாம்?"]);
+        assert_eq!(t, vec!["வணக்கம். உங்களுக்கு எப்படி உதவலாம்?"]);
     }
 
     #[test]
@@ -459,15 +485,18 @@ mod tests {
 
     #[test]
     fn url_email_and_phone_stop_the_reply() {
-        let (c, stop) = run(&["Sure. Visit www.example.com for more."], 250, 4000);
-        assert_eq!(c, vec!["Sure."]);
+        let (c, stop) = run(&["Sure, of course. Visit www.example.com for more."], 250, 4000);
+        assert_eq!(c, vec!["Sure, of course."]);
         assert_eq!(stop, Some(StopReason::Unspeakable));
 
-        let (c, stop) = run(&["Okay. Mail us at team@clinic.in today."], 250, 4000);
+        let (c, stop) = run(&["Okay, no problem. Mail us at team@clinic.in today."], 250, 4000);
         assert_eq!(
             (c, stop),
-            (vec!["Okay.".to_owned()], Some(StopReason::Unspeakable))
+            (vec!["Okay, no problem.".to_owned()], Some(StopReason::Unspeakable))
         );
+
+        let (c, stop) = run(&["Sure. Visit www.example.com for more."], 250, 4000);
+        assert_eq!((c, stop), (vec!["Sure.".to_owned()], Some(StopReason::Unspeakable)));
 
         let (c, stop) = run(&["Call 98765 43210 anytime."], 250, 4000);
         assert!(c.is_empty());
@@ -484,11 +513,11 @@ mod tests {
     #[test]
     fn turn_cap_cuts_at_sentence_boundary() {
         let (c, stop) = run(
-            &["First sentence here. Second sentence is a bit longer. Third one."],
+            &["The first sentence here. Second sentence is a bit longer. Third one."],
             50,
             4000,
         );
-        assert_eq!(c, vec!["First sentence here."]);
+        assert_eq!(c, vec!["The first sentence here."]);
         assert_eq!(stop, Some(StopReason::TurnCap));
     }
 
@@ -504,8 +533,8 @@ mod tests {
 
     #[test]
     fn call_budget_stops_output() {
-        let (c, stop) = run(&["One two three. Four five six seven."], 250, 20);
-        assert_eq!(c, vec!["One two three."]);
+        let (c, stop) = run(&["One two three four. Five six seven eight."], 250, 22);
+        assert_eq!(c, vec!["One two three four."]);
         assert_eq!(stop, Some(StopReason::CallBudget));
     }
 
@@ -513,6 +542,12 @@ mod tests {
     fn truncated_finish_drops_partial_clause() {
         let mut s = Shaper::new(250, 4000);
         s.push("Done. And then the");
+        assert_eq!(s.finish(true).clauses, vec!["Done."]);
+        let mut s = Shaper::new(250, 4000);
+        s.push("This one is long enough. And then the");
+        s.finish(true);
+        let mut s = Shaper::new(250, 4000);
+        assert_eq!(s.push("This one is long enough. And then the").clauses.len(), 1);
         assert!(s.finish(true).clauses.is_empty());
         let mut s = Shaper::new(250, 4000);
         s.push("only partial");

@@ -472,7 +472,7 @@ async fn caller_pausing_mid_sentence_is_merged_into_one_turn() {
 }
 
 #[tokio::test]
-async fn short_phrases_are_learned_and_then_played_from_cache() {
+async fn reply_phrases_are_always_spoken_fresh() {
     let stt = FakeStt::with_script(&["I run a clinic", "We need more patients"]);
     let llm = FakeLlm::with_script(vec![
         FakeReply::Text("Got it. What kind of clinic is it?".into()),
@@ -494,20 +494,16 @@ async fn short_phrases_are_learned_and_then_played_from_cache() {
     }
     let (outcome, h) = h.hangup_and_wait().await;
 
-    // Synthesized once, then served from the cache.
+    // A saved take spliced into a live reply sounds like another speaker:
+    // both "Got it." clauses are synthesized, and nothing is saved.
     let spoken = h.spoken();
     assert_eq!(
-        spoken.iter().filter(|s| s.as_str() == "Got it.").count(),
-        1,
+        spoken.iter().filter(|s| s.starts_with("Got it. ")).count(),
+        2,
         "{spoken:?}"
     );
-    assert!(
-        spoken.iter().any(|s| s.contains("Do you run ads")),
-        "{spoken:?}"
-    );
-    assert!(lines.has("Got it."));
-    assert_eq!(outcome.tts_cached_chars, "Got it.".len() as u64);
-    // The learned clause is still part of what the caller heard.
+    assert!(!lines.has("Got it."));
+    assert_eq!(outcome.tts_cached_chars, 0);
     assert!(outcome
         .turns
         .iter()
@@ -824,7 +820,8 @@ async fn tone_tags_change_the_voice_and_are_not_spoken() {
             .all(|s| !s.contains('[') && !s.contains("happy")),
         "{spoken:?}"
     );
-    // The English voice has no tone styles in voices.toml: tones set the pace.
+    // The English voice has no tone styles in voices.toml, and every tone
+    // keeps one pace so the voice never seems to change mid-call.
     let paces = h.tts.paces.lock().unwrap().clone();
     let pace_of = |needle: &str| {
         spoken
@@ -835,7 +832,7 @@ async fn tone_tags_change_the_voice_and_are_not_spoken() {
     };
     // [happy] plays as neutral (the upbeat voice sounded over the top).
     assert!((pace_of("Lovely").unwrap() - 1.0).abs() < 1e-6, "{paces:?}");
-    assert!(pace_of("can't help").unwrap() < 1.0, "{paces:?}");
+    assert!((pace_of("can't help").unwrap() - 1.0).abs() < 1e-6, "{paces:?}");
     h.audio(false, 600).await;
     h.hangup_and_wait().await;
 }
