@@ -345,14 +345,7 @@ async fn greeting_then_one_turn_with_latency_and_gated_stt() {
         "sent {sent} of {total_audio_bytes}"
     );
     assert!(outcome.stt_seconds > 0.0);
-    assert!(
-        outcome
-            .tts_chars
-            .get("bulbul:v4-flash")
-            .copied()
-            .unwrap_or(0)
-            > 50
-    );
+    assert!(outcome.tts_chars.get("mira-tts").copied().unwrap_or(0) > 50);
     assert!(outcome.llm_usage.contains_key("sarvam-105b-conversations"));
 }
 
@@ -600,6 +593,30 @@ async fn tts_budget_ends_the_call_politely() {
 }
 
 #[tokio::test]
+async fn the_call_closes_politely_when_the_ai_keeps_failing() {
+    // Every attempt fails (primary, hedge and fallback) on two turns in a row,
+    // like during an internet drop: no endless "sorry, a small problem".
+    let stt = FakeStt::with_script(&["what is the price", "hello are you there"]);
+    let llm = FakeLlm::with_script(vec![FakeReply::Status(503); 12]);
+    let h = start(params(), settings(), stt, llm);
+    h.begin().await;
+    for _ in 0..2 {
+        h.audio(false, 2500).await;
+        h.audio(true, 500).await;
+    }
+    assert!(
+        h.silence_until(Duration::from_secs(10), Harness::closed)
+            .await,
+        "{:?}",
+        h.spoken()
+    );
+    let closing = assets().lines("en-IN").budget_closing.clone();
+    assert!(h.spoken().contains(&closing), "{:?}", h.spoken());
+    let (outcome, _) = h.finish().await;
+    assert_eq!(outcome.end_reason, "ai_unavailable");
+}
+
+#[tokio::test]
 async fn send_details_tool_records_follow_up() {
     let stt = FakeStt::with_script(&["send me the price list"]);
     let llm = FakeLlm::with_script(vec![
@@ -719,11 +736,7 @@ async fn hindi_in_english_letters_switches_to_hindi_before_the_reply() {
     let spoken = h.spoken();
     let speakers = h.tts.speakers.lock().unwrap().clone();
     let hindi = spoken.iter().position(|s| s.contains("खाली")).unwrap();
-    assert!(
-        speakers[hindi].starts_with("aparna_hi"),
-        "{}",
-        speakers[hindi]
-    );
+    assert_eq!(speakers[hindi], "neha");
     h.audio(false, 600).await;
     let (outcome, _) = h.hangup_and_wait().await;
     assert_eq!(outcome.detected_language.as_deref(), Some("hi-IN"));
@@ -731,11 +744,11 @@ async fn hindi_in_english_letters_switches_to_hindi_before_the_reply() {
 
 #[tokio::test]
 async fn a_male_voice_says_its_name_once_after_the_switch() {
-    // Tamil's voice is Gokul (voices.toml `name` and `intro`).
-    let stt = FakeStt::with_script(&["can you talk in tamil", "seri"]);
+    // Punjabi's voice is Anand (voices.toml `name` and `intro`).
+    let stt = FakeStt::with_script(&["can you talk in punjabi", "theek hai"]);
     let llm = FakeLlm::with_script(vec![
-        FakeReply::Text("[neutral] சரி, எந்த நாள் வசதி?".into()),
-        FakeReply::Text("[happy] சரி.".into()),
+        FakeReply::Text("[neutral] ਠੀਕ ਹੈ, ਕਿਹੜਾ ਦਿਨ ਠੀਕ ਰਹੇਗਾ?".into()),
+        FakeReply::Text("[happy] ਠੀਕ ਹੈ।".into()),
     ]);
     let h = start(params(), settings(), stt, llm.clone());
     h.begin().await;
@@ -745,7 +758,7 @@ async fn a_male_voice_says_its_name_once_after_the_switch() {
     }
     assert!(
         h.silence_until(Duration::from_secs(5), |h| {
-            h.spoken().iter().filter(|s| s.contains("சரி")).count() >= 2
+            h.spoken().iter().filter(|s| s.contains("ਠੀਕ ਹੈ")).count() >= 2
         })
         .await,
         "{:?}",
@@ -756,15 +769,15 @@ async fn a_male_voice_says_its_name_once_after_the_switch() {
     h.hangup_and_wait().await;
     let intro = spoken
         .iter()
-        .position(|s| s.contains("கோகுல்"))
+        .position(|s| s.contains("ਆਨੰਦ"))
         .expect("intro");
-    let reply = spoken.iter().position(|s| s.contains("எந்த நாள்")).unwrap();
+    let reply = spoken.iter().position(|s| s.contains("ਕਿਹੜਾ ਦਿਨ")).unwrap();
     assert!(intro < reply, "the name comes first: {spoken:?}");
-    assert_eq!(spoken.iter().filter(|s| s.contains("கோகுல்")).count(), 1);
-    // The model knows its new name from the next request on.
+    assert_eq!(spoken.iter().filter(|s| s.contains("ਆਨੰਦ")).count(), 1);
+    // Asked for by name, the switch happens before the reply, so the
+    // model knows its new name from the very first request.
     let systems = llm.systems.lock().unwrap().clone();
-    assert!(!systems[0].contains("YOUR NAME"));
-    assert!(systems[1].contains("you are Gokul"), "{}", systems[1]);
+    assert!(systems[0].contains("you are Anand"), "{}", systems[0]);
 }
 
 #[tokio::test]
@@ -787,7 +800,7 @@ async fn a_reply_in_another_script_switches_the_voice() {
     let spoken = h.spoken();
     let speakers = h.tts.speakers.lock().unwrap().clone();
     let telugu = spoken.iter().position(|s| s.contains("ఏ రోజు")).unwrap();
-    assert_eq!(speakers[telugu], "pooja_te_conversation");
+    assert_eq!(speakers[telugu], "neha");
     h.audio(false, 600).await;
     let (outcome, _) = h.hangup_and_wait().await;
     assert_eq!(outcome.detected_language.as_deref(), Some("te-IN"));
@@ -834,8 +847,14 @@ async fn tone_tags_change_the_voice_and_are_not_spoken() {
     // [happy] plays as neutral (the upbeat voice sounded over the top), and
     // [serious] keeps the language's pace (whatever voices.toml sets).
     let base = paces[0];
-    assert!((pace_of("Lovely").unwrap() - base).abs() < 1e-6, "{paces:?}");
-    assert!((pace_of("can't help").unwrap() - base).abs() < 1e-6, "{paces:?}");
+    assert!(
+        (pace_of("Lovely").unwrap() - base).abs() < 1e-6,
+        "{paces:?}"
+    );
+    assert!(
+        (pace_of("can't help").unwrap() - base).abs() < 1e-6,
+        "{paces:?}"
+    );
     h.audio(false, 600).await;
     h.hangup_and_wait().await;
 }

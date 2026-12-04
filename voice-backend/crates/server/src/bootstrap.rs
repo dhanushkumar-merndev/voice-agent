@@ -21,8 +21,10 @@ use pipeline::{
 use providers::{
     fake::{FakeLlm, FakeStt, FakeTts},
     llm::LlmEndpoint,
+    mirai::{Fallback, MiraiTts, MiraiTtsConfig, RoutedTts},
     openai::OpenAiCompatLlm,
     sarvam::{SarvamStt, SarvamSttConfig, SarvamTts, SarvamTtsConfig},
+    tts::TtsProvider,
 };
 use sqlx::PgPool;
 
@@ -47,12 +49,17 @@ pub fn http_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-/// STT, TTS and LLM for `PROVIDER_MODE` and the Sarvam key in use.
+/// STT, TTS and LLM for `PROVIDER_MODE` and the keys in use. `mira-tts`
+/// voices speak on Mirai; a clause Mirai cannot speak (or every clause,
+/// without a Mirai key) uses the language's Sarvam voice in
+/// `fallback_voices`.
 pub fn providers(
     config: &Config,
     http: &reqwest::Client,
-    sarvam_key: Option<&common::secret::Secret>,
+    keys: &crate::services::live::Keys,
+    fallback_voices: &std::collections::HashMap<String, common::assets::Voice>,
 ) -> Providers {
+    let sarvam_key = keys.sarvam.as_ref();
     let ms = Duration::from_millis;
     let f = config.fake;
     let fake = || Providers {
@@ -83,11 +90,25 @@ pub fn providers(
                 model: config.sarvam.stt_model.clone(),
                 api_key: key.expose().to_owned(),
             })),
-            tts: Arc::new(SarvamTts::new(SarvamTtsConfig {
-                url: config.sarvam.tts_url.clone(),
-                api_key: key.expose().to_owned(),
-                codec: config.sarvam.tts_codec,
-            })),
+            tts: {
+                let sarvam: Arc<dyn TtsProvider> = Arc::new(SarvamTts::new(SarvamTtsConfig {
+                    url: config.sarvam.tts_url.clone(),
+                    api_key: key.expose().to_owned(),
+                    codec: config.sarvam.tts_codec,
+                }));
+                let mirai = MiraiTts::new(
+                    http.clone(),
+                    MiraiTtsConfig {
+                        base_url: config.mirai.base_url.clone(),
+                        api_key: keys.mirai.as_ref().map(|k| k.expose().to_owned()),
+                    },
+                    Some(Fallback {
+                        provider: sarvam.clone(),
+                        voices: fallback_voices.clone(),
+                    }),
+                );
+                Arc::new(RoutedTts::new(Arc::new(mirai), sarvam))
+            },
             llm: Arc::new(OpenAiCompatLlm::new(http.clone(), key.expose())),
             configured: true,
         },
@@ -202,7 +223,11 @@ pub async fn build_state(
     };
     let catalog = crate::services::catalog::Catalog::build(&assets.pricing, &config, settings);
     let live = Arc::new(crate::services::live::Live::new(
-        &config, &http, keys, catalog,
+        &config,
+        &http,
+        keys,
+        catalog,
+        assets.voices.fallback_voices(),
     ));
     let vad = vad_pool(&config);
     let kb = KbService::new(db.clone(), embedder(&config).await);

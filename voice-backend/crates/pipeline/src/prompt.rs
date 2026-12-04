@@ -78,21 +78,22 @@ pub fn language_name(code: &str) -> &'static str {
 /// How to tag each reply's tone. The tag picks the TTS voice and is
 /// stripped before speech (see `turn.rs`).
 const TONE_RULES: &str = "\n\nTONE (fixed): Start every reply with exactly one tag: [neutral] or [serious]. \
-It sets your voice and is never spoken. Never sound excited or overly cheerful; no exclamation marks.\
-\n- [serious]: off-topic, unwanted or rude questions, complaints, or bad news (fully booked). Every \"Sorry, I can't help with that\" reply is [serious]. Calm and firm, no jokes or exclamations.\
-\n- [neutral]: everything else: questions, answers, confirmations. Calm, friendly and natural.\
+It sets your voice and is never spoken. Sound warm, caring and professional; never flat, never over-excited.\
+\n- [serious]: off-topic, unwanted or rude questions, complaints, or bad news (fully booked). Every \"Sorry, I can't help with that\" reply is [serious]. Calm, kind and firm: start with \"I understand\" or \"Sorry\"; no jokes or exclamation marks.\
+\n- [neutral]: everything else: questions, answers, confirmations. Warm, friendly and natural; good news may end with one exclamation mark.\
 \nMatch the words to the tag, in the caller's language.";
 
 /// The rules models most often drop, repeated last (models follow the end
 /// of the system prompt best). Fixed text, so prefix caching still works.
 const REPLY_CHECKLIST: &str = "\n\nEVERY REPLY (most important):\
-\n1. Start with the tag, even on your first reply: [neutral] or [serious]. Examples: \"[neutral] Okay, 11:30 is free. May I have your name?\" \
-\"[serious] Sorry, I can't help with that one. Which day suits you?\"\
+\n1. Start with the tag, even on your first reply: [neutral] or [serious]. Examples: \"[neutral] Sure. 11:30 is free! May I have your name?\" \
+\"[serious] I understand. Sorry, I can't help with that one. Which day suits you?\"\
 \n2. Be brief: one or two short sentences, under 25 words. When the caller asks you to explain something, up to three short sentences. Answer only what was asked and always finish your sentence. If you ask something, that question is the last sentence; then stop.\
 \n3. Reply in the caller's language, in its native script. Hindi, Tamil or another Indian language typed in English letters \
 (\"kal subah free hai kya\") is still that language: reply in its script (Hindi in Devanagari).\
 \n4. Write every amount, count, date and time in digits, in every language: \"₹45,000\", \"55 मेहमान\", \"5 दिसंबर\", \"11:30\". \
-Never spell numbers out in words: the voice reads digits correctly, and words like \"चालीस पांच हजार\" come out wrong.";
+Never spell numbers out in words: the voice reads digits correctly, and words like \"चालीस पांच हजार\" come out wrong.\
+\n5. Simple spoken words, as people talk on the phone, never formal or bookish ones: \"ஃபங்ஷன் எப்போ?\" not \"நிகழ்வு எந்த தேதியில் நடக்கிறது?\", \"कितने लोग आएंगे?\" not \"कितने अतिथि उपस्थित होंगे?\".";
 
 /// Markers that untrusted text must not contain: chat-template control
 /// tokens (they could start a fake system message) and the tags that fence

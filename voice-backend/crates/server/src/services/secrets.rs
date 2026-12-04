@@ -20,7 +20,12 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Names a key can be saved under.
-pub const NAMES: &[&str] = &["sarvam_api_key", "plivo_auth_id", "plivo_auth_token"];
+pub const NAMES: &[&str] = &[
+    "sarvam_api_key",
+    "mirai_api_key",
+    "plivo_auth_id",
+    "plivo_auth_token",
+];
 
 /// Longest value accepted.
 const MAX_LEN: usize = 512;

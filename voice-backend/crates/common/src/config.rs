@@ -166,6 +166,8 @@ pub struct Config {
     pub crm: CrmConfig,
     /// Sarvam STT/TTS settings.
     pub sarvam: SarvamConfig,
+    /// Mirai Voice Infra TTS (the `mira-tts` model).
+    pub mirai: MiraiConfig,
     /// LLM settings (Sarvam OpenAI-compatible API).
     pub llm: LlmConfig,
     /// Real-time pipeline tuning and guardrails.
@@ -279,6 +281,15 @@ pub struct SarvamConfig {
     pub stt_rest_model: String,
 }
 
+/// Mirai Voice Infra settings (TTS only, model `mira-tts`).
+#[derive(Debug, Clone)]
+pub struct MiraiConfig {
+    /// `MIRAIMINDS_API_KEYS` (the first of a comma-separated list) or `MIRAI_API_KEY`.
+    pub api_key: Option<Secret>,
+    /// `MIRAI_TTS_URL`, the API base (sandbox until the account goes live).
+    pub base_url: String,
+}
+
 /// LLM settings.
 #[derive(Debug, Clone)]
 pub struct LlmConfig {
@@ -340,7 +351,7 @@ pub struct PipelineConfig {
     pub vad_threshold: f32,
     /// `BARGE_IN_MIN_MS`: caller speech needed to interrupt the agent.
     pub barge_in_min_ms: u32,
-    /// `INPUT_AGC`: raise a quiet caller's voice (up to 4x) before voice
+    /// `INPUT_AGC`: raise a quiet caller's voice (up to 2x) before voice
     /// detection and speech-to-text. On by default.
     pub input_agc: bool,
     /// `BARGE_IN_VAD_THRESHOLD`: speech probability that counts towards an
@@ -547,6 +558,22 @@ impl Config {
                     "https://api.sarvam.ai/speech-to-text",
                 ),
                 stt_rest_model: env.string_or("SARVAM_STT_REST_MODEL", "saaras:v4"),
+            },
+            mirai: MiraiConfig {
+                api_key: env
+                    .optional("MIRAIMINDS_API_KEYS")
+                    .and_then(|v| {
+                        v.split(',')
+                            .map(str::trim)
+                            .find(|k| !k.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| env.optional("MIRAI_API_KEY"))
+                    .map(Secret::new),
+                base_url: env
+                    .string_or("MIRAI_TTS_URL", "https://sandbox.voice.miraiminds.co")
+                    .trim_end_matches('/')
+                    .to_owned(),
             },
             llm: LlmConfig {
                 base_url: env

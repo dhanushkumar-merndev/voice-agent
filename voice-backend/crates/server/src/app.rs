@@ -118,6 +118,9 @@ pub fn build_router(state: AppState) -> Router {
             delete(providers::delete_key),
         )
         .route("/v1/admin/providers/test", post(providers::test))
+        .route("/v1/admin/providers/settings", put(providers::put_settings))
+        .route("/v1/admin/providers/estimate", get(providers::estimate))
+        .route("/v1/estimate", get(providers::org_estimate))
         .route(
             "/v1/admin/numbers",
             get(ivr::admin_list_numbers).post(ivr::admin_add_number),

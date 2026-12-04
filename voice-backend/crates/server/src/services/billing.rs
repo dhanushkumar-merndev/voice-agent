@@ -231,11 +231,12 @@ pub struct Line {
 }
 
 /// Rough real cost per minute, in paise, for holding money before a call
-/// starts (the real cost is only known after it ends). From live calls:
-/// AI about ₹0.86/min, staff about ₹1.30/min, menu about ₹0.45/min.
+/// starts (the real cost is only known after it ends). AI: a busy minute
+/// at the current prices and default models (see `catalog`). From live
+/// calls: staff about ₹1.30/min, menu about ₹0.45/min.
 fn estimated_cost_per_min_paise(kind: Kind) -> i64 {
     match kind {
-        Kind::Ai => 100,
+        Kind::Ai => super::catalog::ai_hold_paise_per_min(),
         Kind::Staff => 140,
         Kind::Ivr => 50,
     }

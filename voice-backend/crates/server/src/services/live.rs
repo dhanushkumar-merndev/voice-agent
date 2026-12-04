@@ -1,7 +1,7 @@
 //! Provider keys and clients that can change while the server runs.
 //!
 //! A key saved in the dashboard (`platform_secrets`) wins over the same key
-//! in the environment. Saving or removing one rebuilds the Sarvam providers
+//! in the environment. Saving or removing one rebuilds the Sarvam/Mirai providers
 //! and the Plivo client and swaps them in; calls already running keep the
 //! clients they started with.
 
@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{secret::Secret, Config};
+use common::{assets::Voice, secret::Secret, Config};
 use serde::Serialize;
 use telephony::PlivoClient;
 
@@ -39,6 +39,8 @@ pub enum Source {
 pub struct Keys {
     /// Sarvam (STT, TTS and LLM).
     pub sarvam: Option<Secret>,
+    /// Mirai (TTS for `mira-tts` voices).
+    pub mirai: Option<Secret>,
     /// Plivo Auth ID.
     pub plivo_id: Option<String>,
     /// Plivo Auth Token (also the webhook signing key).
@@ -74,6 +76,10 @@ impl Keys {
             "sarvam_api_key",
             config.sarvam.api_key.as_ref().map(Secret::expose),
         );
+        let mirai = pick(
+            "mirai_api_key",
+            config.mirai.api_key.as_ref().map(Secret::expose),
+        );
         let plivo_id = pick("plivo_auth_id", config.plivo.auth_id.as_deref());
         let plivo_token = pick(
             "plivo_auth_token",
@@ -81,6 +87,7 @@ impl Keys {
         );
         Self {
             sarvam: sarvam.map(Secret::new),
+            mirai: mirai.map(Secret::new),
             plivo_id,
             plivo_token: plivo_token.map(Secret::new),
             old_plivo_token: None,
@@ -110,6 +117,8 @@ struct Inner {
 /// The swappable part of the state.
 pub struct Live {
     inner: RwLock<Inner>,
+    /// Sarvam voices that speak when Mirai cannot, by language.
+    fallback_voices: HashMap<String, Voice>,
 }
 
 impl std::fmt::Debug for Live {
@@ -132,9 +141,16 @@ fn plivo_client(config: &Config, http: &reqwest::Client, keys: &Keys) -> Option<
 
 impl Live {
     /// Builds the clients for `keys`.
-    pub fn new(config: &Config, http: &reqwest::Client, keys: Keys, catalog: Catalog) -> Self {
-        let providers = crate::bootstrap::providers(config, http, keys.sarvam.as_ref());
+    pub fn new(
+        config: &Config,
+        http: &reqwest::Client,
+        keys: Keys,
+        catalog: Catalog,
+        fallback_voices: HashMap<String, Voice>,
+    ) -> Self {
+        let providers = crate::bootstrap::providers(config, http, &keys, &fallback_voices);
         let plivo = plivo_client(config, http, &keys);
+        catalog.publish_hold_rate();
         Self {
             inner: RwLock::new(Inner {
                 providers,
@@ -142,6 +158,7 @@ impl Live {
                 keys,
                 catalog: Arc::new(catalog),
             }),
+            fallback_voices,
         }
     }
 
@@ -152,6 +169,7 @@ impl Live {
 
     /// Replaces prices and models.
     pub fn set_catalog(&self, catalog: Catalog) {
+        catalog.publish_hold_rate();
         match self.inner.write() {
             Ok(mut g) => g.catalog = Arc::new(catalog),
             Err(e) => e.into_inner().catalog = Arc::new(catalog),
@@ -193,10 +211,12 @@ impl Live {
         } else {
             guard.keys.old_plivo_token.clone()
         };
-        if guard.keys.sarvam.as_ref().map(Secret::expose)
-            != keys.sarvam.as_ref().map(Secret::expose)
-        {
-            guard.providers = crate::bootstrap::providers(config, http, keys.sarvam.as_ref());
+        let same = |a: &Option<Secret>, b: &Option<Secret>| {
+            a.as_ref().map(Secret::expose) == b.as_ref().map(Secret::expose)
+        };
+        if !same(&guard.keys.sarvam, &keys.sarvam) || !same(&guard.keys.mirai, &keys.mirai) {
+            guard.providers =
+                crate::bootstrap::providers(config, http, &keys, &self.fallback_voices);
         }
         if token_changed || guard.keys.plivo_id != keys.plivo_id {
             guard.plivo = plivo_client(config, http, &keys);
@@ -260,7 +280,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         let catalog = Catalog::build(&pricing, &c, Default::default());
-        let live = Live::new(&c, &http, with("one"), catalog);
+        let live = Live::new(&c, &http, with("one"), catalog, HashMap::new());
         assert!(live.plivo().is_some());
         live.apply(&c, &http, with("two"));
         let tokens: Vec<String> = live

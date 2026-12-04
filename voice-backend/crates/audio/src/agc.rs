@@ -7,7 +7,9 @@
 //! - The level is measured only on frames that stand well above the line's
 //!   noise floor (speech), so hiss and silence never pull the gain up.
 //! - The gain is between 1 and [`MAX_GAIN`]: a loud voice is never turned
-//!   down and a quiet one is raised at most 4x (+12 dB).
+//!   down and a quiet one is raised at most 2x (+6 dB). At 4x, line noise
+//!   and the agent's own echo were raised into "speech" and cut the agent
+//!   off on a third of its replies (2026-12-03).
 //! - The gain rises slowly and falls at once, so a caller who suddenly
 //!   speaks up is not clipped.
 //! - The same gain applies to every frame, so speech and noise keep their
@@ -18,8 +20,8 @@ use crate::mulaw;
 /// Speech level to aim for (RMS of 16-bit samples, about -21 dBFS): a
 /// clear phone voice.
 const TARGET_RMS: f32 = 2_900.0;
-/// Most the caller is ever raised (+12 dB).
-pub const MAX_GAIN: f32 = 4.0;
+/// Most the caller is ever raised (+6 dB).
+pub const MAX_GAIN: f32 = 2.0;
 /// A frame counts as speech when it is this many times the noise floor...
 const SPEECH_OVER_NOISE: f32 = 4.0;
 /// ...and at least this loud (about -47 dBFS), so a silent line with a
@@ -141,8 +143,9 @@ mod tests {
             agc.process(&mut f);
             last = rms(&f);
         }
-        assert!(agc.gain() > 3.0, "gain {}", agc.gain());
-        assert!(last > 2_000.0, "rms {last}");
+        // Raised to the 2x limit: half way to normal, never more.
+        assert!((agc.gain() - MAX_GAIN).abs() < 1e-3, "gain {}", agc.gain());
+        assert!(last > 1_000.0 && last < 1_600.0, "rms {last}");
     }
 
     #[test]
@@ -180,7 +183,7 @@ mod tests {
             let mut f = tone(900.0, &mut phase);
             agc.process(&mut f);
         }
-        assert!(agc.gain() > 3.0);
+        assert!(agc.gain() > 1.9);
         // Suddenly loud: no sample may hit the limit.
         let mut f = tone(12_000.0, &mut phase);
         agc.process(&mut f);

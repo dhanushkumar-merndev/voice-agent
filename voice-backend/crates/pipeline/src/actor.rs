@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     playout::{PlayedClause, Playout, PlayoutCmd, PlayoutEvent},
     prompt::{self, SystemPromptParts},
-    romanized::romanized_language,
+    romanized::{requested_language, romanized_language},
     shaper::StopReason,
     turn::{self, LineKind, TurnEvent, TurnInput, TurnSummary},
     types::*,
@@ -121,9 +121,29 @@ fn interrupts(partial: Option<&str>, firm_ms: u32, min_ms: u32, talk_ms: u32) ->
         Some(p) if STOP_WORDS.iter().any(|w| normalize(w) == p) => true,
         // "I", "so", "uh": wait for the next word (or sustained voice).
         Some(p) if is_fragment(&p) => firm_ms >= talk_ms.max(min_ms),
-        Some(_) => true,
+        // Real words, but only with a moment of clear voice behind them: a
+        // noise blip transcribed as "What happens" cut the agent off on a
+        // third of its replies (2026-12-03).
+        Some(_) => firm_ms >= WORDS_INTERRUPT_MS,
         None => firm_ms >= talk_ms.max(min_ms),
     }
+}
+
+/// Clear caller voice needed before transcribed words stop the agent.
+const WORDS_INTERRUPT_MS: u32 = 300;
+
+/// Words of the agent's own reply that come back in the caller's
+/// transcript: its voice echoing through the caller's phone. Up to four
+/// words, all of them in what the agent is saying.
+fn is_echo(partial: &str, agent_text: &str) -> bool {
+    let heard = normalize(partial);
+    let words: Vec<&str> = heard.split_whitespace().collect();
+    if words.is_empty() || words.len() > 4 {
+        return false;
+    }
+    let said = normalize(agent_text);
+    let said: Vec<&str> = said.split_whitespace().collect();
+    words.iter().all(|w| said.contains(w))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +329,9 @@ pub async fn run_call(
         ack_deadline: None,
         late_deadline: None,
         late_filler: None,
+        late_filler_at: None,
+        llm_failures: 0,
+        asked_current: false,
         checkings: 0,
         silence_strikes: 0,
         call_deadline,
@@ -422,6 +445,15 @@ struct Actor {
     /// The filler clause of the current turn; it does not count as the
     /// reply's first audio.
     late_filler: Option<u64>,
+    /// When the last late-reply filler played: two close together ("one
+    /// second… okay, let's see…") sound like the agent talking to itself.
+    late_filler_at: Option<Instant>,
+    /// Turns in a row on which every AI attempt failed (network or
+    /// provider down): after [`MAX_LLM_FAILURES`] the call ends politely
+    /// instead of saying "sorry, a small problem" again and again.
+    llm_failures: u32,
+    /// The caller's last turn asked for the language already in use.
+    asked_current: bool,
     /// Checking fillers played so far, to take the next variant.
     checkings: usize,
     silence_strikes: u8,
@@ -553,6 +585,37 @@ const BACKCHANNEL_WORDS: &[&str] = &[
     "thik",
     "ಹೌದು",
     "ಹೌದ್",
+    "ಹ್ಞೂ",
+    "ಹ್ಞು",
+    "ಹೂ",
+    "ಹೂಂ",
+    "ಹ್ಮ್",
+    "ಊ",
+    "ಓ",
+    "ம்ம்",
+    "ம்",
+    "ஆமா",
+    "ஆமாம்",
+    "சரி",
+    "ஓகே",
+    "ஹலோ",
+    "అవును",
+    "సరే",
+    "హా",
+    "ఆ",
+    "ఓకే",
+    "హలో",
+    "ശരി",
+    "അതെ",
+    "ഉം",
+    "ഓക്കേ",
+    "হ্যাঁ",
+    "আচ্ছা",
+    "ঠিক",
+    "হুম",
+    "हूँ",
+    "हं",
+    "हम",
     "ಸರಿ",
     "ಓಕೆ",
     "ಹಲೋ",
@@ -599,6 +662,12 @@ const BACKCHANNEL_WORDS: &[&str] = &[
     "হুম",
 ];
 
+/// Failed AI turns in a row before the call is closed.
+const MAX_LLM_FAILURES: u32 = 2;
+
+/// Least time between two late-reply fillers.
+const LATE_FILLER_GAP: Duration = Duration::from_secs(20);
+
 /// Most words a backchannel can have ("yeah okay sure").
 const BACKCHANNEL_MAX_WORDS: usize = 3;
 
@@ -628,6 +697,36 @@ fn is_fragment(text: &str) -> bool {
         // "I mean", "so like", "matlab wo": only the start of a sentence.
         ws => ws.len() <= 3 && ws.iter().all(|w| FRAGMENT_WORDS.contains(w) || filler(w)),
     }
+}
+
+/// Words a sentence does not end on ("It's like...", "My name is...",
+/// "the party is on the..."): the caller paused mid-sentence.
+const UNFINISHED_ENDINGS: &[&str] = &[
+    "like", "and", "but", "the", "a", "an", "um", "uh", "umm", "because", "or", "if", "is",
+    "my", "its", "to", "of", "for", "with", "matlab", "toh", "aur", "ki", "ke", "ka", "और",
+    "तो", "की", "के", "का",
+];
+
+/// Longest utterance treated as cut off mid-sentence; longer ones are
+/// answered even when they trail off.
+const UNFINISHED_MAX_WORDS: usize = 8;
+
+/// `true` when a short `text` stops on a word no sentence ends on
+/// ("It's like."): the caller is still thinking, so wait for more.
+fn is_unfinished(text: &str) -> bool {
+    let norm = normalize(text);
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    words.len() <= UNFINISHED_MAX_WORDS
+        && words.last().is_some_and(|w| UNFINISHED_ENDINGS.contains(w))
+}
+
+/// `true` when every word of `text` is an acknowledgement word, however
+/// many there are ("theek hai, theek hai, haan").
+fn only_backchannel_words(text: &str) -> bool {
+    let norm = normalize(text);
+    let mut words = norm.split_whitespace().peekable();
+    words.peek().is_some()
+        && words.all(|w| BACKCHANNEL_WORDS.iter().any(|b| normalize(b) == w))
 }
 
 /// `true` when `text` is only an acknowledgement or "hello": it should not
@@ -1065,6 +1164,8 @@ impl Actor {
         let barge_in_ms = self.s.barge_in_min.as_millis() as u32;
         let partial = self.last_partial.as_ref().map(|(p, _)| p.as_str());
         let talk_ms = self.s.barge_in_talk.as_millis() as u32;
+        // Its own words echoing back count only as sustained voice.
+        let partial = partial.filter(|p| !is_echo(p, &self.agent_text()));
         if self.phase == Phase::Speaking && interrupts(partial, self.firm_ms, barge_in_ms, talk_ms)
         {
             self.barge_in().await;
@@ -1143,6 +1244,7 @@ impl Actor {
                 if !text.is_empty() && self.last_partial.as_ref().map(|(t, _)| t) != Some(&text) {
                     let interrupts = self.phase == Phase::Speaking
                         && self.user_speaking
+                        && !is_echo(&text, &self.agent_text())
                         && interrupts(
                             Some(&text),
                             self.firm_ms,
@@ -1250,6 +1352,15 @@ impl Actor {
                             self.s.barge_in_talk.as_millis() as u32,
                         )
                     {
+                        // No clear voice at all behind it: someone else in the
+                        // room or a TV ("theek hai" switched a call to Hindi,
+                        // 2026-12-04). Drop it.
+                        if self.firm_ms == 0 {
+                            tracing::info!(call = %self.p.call_id, "faint speech over the agent ignored");
+                            self.pending_user.clear();
+                            self.drop_unused_audio();
+                            return;
+                        }
                         tracing::info!(call = %self.p.call_id, firm_ms = self.firm_ms, "short remark over the agent; answering after it");
                         self.pending_user.clear();
                         self.held_remark = Some(match self.held_remark.take() {
@@ -1274,7 +1385,9 @@ impl Actor {
                 // "Yes..." / "So..." after a question is often the start of
                 // the answer: give the caller a moment to go on.
                 if !self.s.ack_wait.is_zero()
-                    && (is_backchannel(&combined) || is_fragment(&combined))
+                    && (is_backchannel(&combined)
+                        || is_fragment(&combined)
+                        || is_unfinished(&combined))
                 {
                     if let Some(t) = self.turn.take() {
                         t.cancel.cancel();
@@ -1503,10 +1616,24 @@ impl Actor {
     /// in English letters switches the call to that language first, so the
     /// reply comes in its own script (models otherwise answer it in English).
     async fn start_turn(&mut self, user_text: String, speculative: bool) {
+        // "Repeat this in Tamil": switch now, so the model answers in Tamil
+        // straight away instead of first calling switch_language (a second
+        // request, which made such replies start 4 s late).
+        let asked = requested_language(&user_text);
+        // Asked for the language already in use ("English pesureenga"): the
+        // reply must not slide into another one because of a stray word.
+        self.asked_current = asked == Some(self.language.as_str());
+        if let Some(lang) = asked.filter(|l| *l != self.language) {
+            tracing::info!(call = %self.p.call_id, %lang, "caller asked for the language");
+            self.switch_pinned(lang.to_owned(), "asked").await;
+        }
         // Only the first change of language may come from English letters;
         // later ones need the caller to ask (see `language_switches`).
+        // "Theek hai, theek hai" is just "okay": it says nothing about the
+        // caller's language, so it never switches the call.
         let romanized = romanized_language(&user_text)
-            .filter(|l| *l != self.language && self.language_switches == 0);
+            .filter(|l| *l != self.language && self.language_switches == 0)
+            .filter(|_| !only_backchannel_words(&user_text));
         if let Some(lang) = romanized {
             tracing::info!(call = %self.p.call_id, %lang, "caller wrote the language in English letters");
             self.switch_pinned(lang.to_owned(), "romanized").await;
@@ -1532,7 +1659,11 @@ impl Actor {
         // English and models keep answering in it: remind them on every
         // request (not stored in the history).
         let request_text = if self.language.starts_with("en") {
-            user_text.clone()
+            if self.asked_current {
+                format!("{user_text}\n\n(The caller wants English: reply in English.)")
+            } else {
+                user_text.clone()
+            }
         } else {
             let name = prompt::language_name(&self.language);
             format!("{user_text}\n\n(Reply in {name}, in {name} script.)")
@@ -1650,7 +1781,9 @@ impl Actor {
                 // Models often answer "talk in Telugu" in Telugu without
                 // calling switch_language: follow the reply's script so the
                 // voice speaks it.
-                if let Some(lang) = reply_language(&text, &self.language) {
+                let script_switch = reply_language(&text, &self.language)
+                    .filter(|_| !self.asked_current);
+                if let Some(lang) = script_switch {
                     tracing::info!(call = %self.p.call_id, %lang, "reply script changed the language");
                     self.switch_pinned(lang.to_owned(), "script").await;
                 }
@@ -1725,7 +1858,16 @@ impl Actor {
                     self.history.len() - 1
                 });
                 let lines = self.deps.assets.lines(&self.language).clone();
-                if summary.stop == Some(StopReason::CallBudget) {
+                if summary.failed {
+                    self.llm_failures += 1;
+                } else if summary.model.is_some() {
+                    self.llm_failures = 0;
+                }
+                if self.llm_failures >= MAX_LLM_FAILURES {
+                    tracing::warn!(call = %self.p.call_id, failures = self.llm_failures, "ai unavailable; closing the call");
+                    self.speak_line(lines.budget_closing, Owner::Line).await;
+                    self.begin_ending("ai_unavailable");
+                } else if summary.stop == Some(StopReason::CallBudget) {
                     self.speak_line(lines.budget_closing, Owner::Line).await;
                     self.begin_ending("tts_budget");
                 } else if summary.end_call.is_some() {
@@ -1780,6 +1922,9 @@ impl Actor {
         let waiting = self.phase == Phase::Thinking
             && !self.user_speaking
             && self.late_filler.is_none()
+            && self
+                .late_filler_at
+                .is_none_or(|at| at.elapsed() >= LATE_FILLER_GAP)
             && self.turn.as_ref().is_some_and(|t| {
                 !t.speculative && !t.wait_greeting && t.marks.first_sent.is_none()
             });
@@ -1807,6 +1952,7 @@ impl Actor {
         self.playout_idle = false;
         self.playout.jump_clip(id, audio).await;
         self.late_filler = Some(id);
+        self.late_filler_at = Some(Instant::now());
         if let Some(t) = self.turn.as_mut() {
             t.clauses.insert(0, (id, text));
         }
@@ -2278,6 +2424,20 @@ impl Actor {
         });
     }
 
+    /// What the agent is saying in the current reply (for echo checks).
+    fn agent_text(&self) -> String {
+        self.turn
+            .as_ref()
+            .map(|t| {
+                t.clauses
+                    .iter()
+                    .map(|(_, c)| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
+    }
+
     /// Caller interrupted: stop audio, cancel generation, keep what was heard.
     async fn barge_in(&mut self) {
         if matches!(self.phase, Phase::Greeting | Phase::Ending) {
@@ -2649,6 +2809,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_sentence_cut_off_mid_way_waits_for_more() {
+        for t in ["It's like.", "My name is", "The party is on the", "kal subah aur"] {
+            assert!(super::is_unfinished(t), "{t}");
+        }
+        for t in [
+            "It's a birthday party.",
+            "Day after tomorrow.",
+            "I think so",
+            "Like 500? Yeah.",
+            "We want food for the guests and the staff and the band and",
+        ] {
+            assert!(!super::is_unfinished(t), "{t}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -2659,18 +2835,38 @@ mod tests {
         assert!(!interrupts(Some("okie"), 3000, 500, 2000));
         assert!(!interrupts(Some("haan accha"), 3000, 500, 2000));
         assert!(!interrupts(Some("ಹೌದು ಸರಿ"), 3000, 500, 2000));
-        // Real words stop it at once.
-        assert!(interrupts(Some("can you tell me"), 0, 500, 2000));
+        // Real words stop it after a moment of clear voice; "wait" at once.
+        assert!(interrupts(Some("can you tell me"), 300, 500, 2000));
+        assert!(!interrupts(Some("What happens"), 100, 500, 2000));
         assert!(interrupts(Some("Wait"), 0, 500, 2000));
         assert!(interrupts(Some("ಬೇಡ"), 0, 500, 2000));
-        assert!(interrupts(Some("kitna price hai"), 100, 500, 2000));
+        assert!(interrupts(Some("kitna price hai"), 300, 500, 2000));
         // A lone "I", "I mean" or no transcript yet: only sustained clear voice.
         assert!(!interrupts(Some("I"), 1500, 500, 2000));
         assert!(!interrupts(Some("I mean,"), 1500, 500, 2000));
         assert!(!interrupts(Some("matlab wo"), 1500, 500, 2000));
-        assert!(interrupts(Some("I mean, how much"), 100, 500, 2000));
+        assert!(interrupts(Some("I mean, how much"), 300, 500, 2000));
         assert!(!interrupts(None, 1500, 500, 2000));
         assert!(interrupts(None, 2000, 500, 2000));
+    }
+
+    #[test]
+    fn okay_words_alone_say_nothing_about_the_language() {
+        assert!(only_backchannel_words("Theek hai, theek hai."));
+        assert!(only_backchannel_words("haan ji haan accha"));
+        assert!(!only_backchannel_words("kal subah free hai kya"));
+        assert!(!only_backchannel_words(""));
+    }
+
+    #[test]
+    fn the_agents_own_words_coming_back_are_echo() {
+        let said = "Thank you. What kind of occasion is it?";
+        assert!(is_echo("What", said));
+        assert!(is_echo("what kind", said));
+        assert!(!is_echo("What happens", said));
+        assert!(!is_echo("It's a wedding", said));
+        assert!(!is_echo("what kind of occasion is it you ask", said));
+        assert!(!is_echo("", said));
     }
 
     #[test]

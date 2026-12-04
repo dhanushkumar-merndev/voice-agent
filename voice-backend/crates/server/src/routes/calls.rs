@@ -641,7 +641,12 @@ pub async fn cost_summary(
     )
     .await?;
     let rates = &state.pricing().telephony;
-    let rental = rates.number_rental_inr_per_month;
+    // The platform rents every number it holds, assigned or not.
+    let numbers: i64 = sqlx::query_scalar("SELECT count(*) FROM phone_numbers")
+        .fetch_one(&state.db)
+        .await
+        .map_err(AppError::from)?;
+    let rental = rates.number_rental_inr_per_month * numbers as f64;
     let total = t.ai + t.telephony + rental + other.total;
     let gst = rates.gst_percent;
     let per_call = |v: f64| (t.answered > 0).then(|| inr(v / t.answered as f64));
@@ -672,6 +677,7 @@ pub async fn cost_summary(
             "calls": inr(t.telephony),
             "calls_waiting_for_plivo_cost": t.telephony_pending,
             "number_rental": inr(rental),
+            "numbers": numbers,
             "total": inr(t.telephony + rental),
         },
         "total_excl_gst": inr(total),

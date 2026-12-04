@@ -299,7 +299,12 @@ async fn fresh_stats(state: &AppState, p: &Principal, days: i64) -> ApiResult<Va
     // Per-call figures use call spend only; the total includes off-call spend.
     let calls_excl = t.ai + t.telephony;
     let excl = calls_excl + other.total;
-    let rental = state.pricing().telephony.number_rental_inr_per_month;
+    let numbers: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM phone_numbers WHERE tenant_id = $1")
+            .bind(p.tenant.0)
+            .fetch_one(&state.db)
+            .await?;
+    let rental = state.pricing().telephony.number_rental_inr_per_month * numbers as f64;
     let mut out = json!({
         "currency": "INR",
         "from": first,
@@ -334,6 +339,7 @@ async fn fresh_stats(state: &AppState, p: &Principal, days: i64) -> ApiResult<Va
             "telephony": inr(t.telephony),
             "telephony_pending_calls": t.telephony_pending,
             "number_rental_per_month": inr(rental),
+            "numbers": numbers,
             "total_excl_gst": inr(excl),
             "total_incl_gst": inr(excl * gst),
             "per_talk_minute_excl_gst": (talk_min > 0.0).then(|| inr(calls_excl / talk_min)),
@@ -431,6 +437,7 @@ pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value>
         })
         .collect();
     tts_catalog.sort_by(|x, y| y["model"].as_str().cmp(&x["model"].as_str()));
+    let models = state.catalog();
     let hours = &cfg.call_hours;
     let hour = Utc::now().with_timezone(&hours.timezone).hour();
     Json(json!({
@@ -442,6 +449,14 @@ pub async fn options(State(state): State<AppState>, p: Principal) -> Json<Value>
         "tts_models": tts_models,
         "default_tts_model": cfg.sarvam.tts_model,
         "tts_catalog": tts_catalog,
+        // Models agents may pick (the platform admin turns them on), with prices.
+        "models": models
+            .models
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| models.model_json(m))
+            .collect::<Vec<_>>(),
+        "model_defaults": models.defaults,
         "voice_samples": catalog.samples,
         "default_max_duration_secs": cfg.pipeline.default_max_duration_secs,
         "greeting_max_chars": 130,

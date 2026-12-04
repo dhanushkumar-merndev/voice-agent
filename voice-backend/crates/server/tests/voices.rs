@@ -44,8 +44,10 @@ async fn voice_picker_and_daily_sync() {
     assert_eq!(status, 200, "{opts}");
     let cat = opts["tts_catalog"].as_array().unwrap();
     let models: Vec<&str> = cat.iter().map(|m| m["model"].as_str().unwrap()).collect();
-    assert_eq!(models, ["bulbul:v4-flash", "bulbul:v3"]);
-    let v4 = &cat[0];
+    assert_eq!(models, ["mira-tts", "bulbul:v4-flash", "bulbul:v3"]);
+    let v4 = &cat[1];
+    // Mirai's voices speak every language it supports, with neha first.
+    assert_eq!(cat[0]["voices"][0]["id"], "neha");
     let zarina = v4["voices"]
         .as_array()
         .unwrap()
@@ -178,7 +180,7 @@ async fn a_broken_docs_page_keeps_the_last_good_list() {
         .contains("keeping the last good list"));
     let (_, opts) = call(&h.app, "GET", "/v1/options", Some(ROOT), &[], None).await;
     assert_eq!(
-        opts["tts_catalog"][0]["voices"].as_array().unwrap().len(),
+        opts["tts_catalog"][1]["voices"].as_array().unwrap().len(),
         222
     );
 }

@@ -89,6 +89,15 @@ speakers = [
     "vijay", "shruti", "suhani", "mohit", "kavitha", "rehan", "soham", "rupali",
 ]
 
+# Mirai Voice Infra (GET /v2/voices, 2026-12-03). Every voice reads every
+# language below from its script; neha passed in all of them on 2026-12-03.
+[models."mira-tts"]
+label = "Mirai TTS"
+about = "Indian voices that start speaking in about 0.15 s. Every voice speaks all 9 languages. No Punjabi or Odia."
+multilingual = true
+languages = ["en-IN", "hi-IN", "bn-IN", "gu-IN", "kn-IN", "ml-IN", "mr-IN", "ta-IN", "te-IN"]
+speakers = ["neha", "anjali", "ami", "shruti", "tanvi", "ankit", "ashu", "sameer", "munshi"]
+
 # What a voice says when Play is pressed, per language. Kept free of
 # gendered verb forms so male and female voices both sound right.
 [samples]

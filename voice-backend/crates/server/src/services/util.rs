@@ -123,7 +123,13 @@ pub async fn call_keyterms(state: &crate::state::AppState, call: CallId) -> Vec<
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
-    providers::sarvam::clean_keyterms(rows.into_iter().map(|(n,)| n))
+    // The placeholder organisation name is not a word anyone says: given as
+    // a hint, speech-to-text "heard" it in silence ("डिफॉल्ट संगठन").
+    providers::sarvam::clean_keyterms(
+        rows.into_iter()
+            .map(|(n,)| n)
+            .filter(|n| !n.trim().eq_ignore_ascii_case("default organization")),
+    )
 }
 
 #[cfg(test)]

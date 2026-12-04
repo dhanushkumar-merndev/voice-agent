@@ -36,13 +36,32 @@ async fn recording_links_expire_and_follow_the_setting() {
     assert_eq!(st, StatusCode::OK, "{s}");
     assert_eq!(s["recording_link_hours"], 24);
 
-    let (st, _) = call(app, "POST", &format!("/v1/calls/{without}/recording-link"), Some(ROOT), &[], None).await;
+    let (st, _) = call(
+        app,
+        "POST",
+        &format!("/v1/calls/{without}/recording-link"),
+        Some(ROOT),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::NOT_FOUND, "no recording, no link");
-    let (st, link) = call(app, "POST", &format!("/v1/calls/{with}/recording-link"), Some(ROOT), &[], None).await;
+    let (st, link) = call(
+        app,
+        "POST",
+        &format!("/v1/calls/{with}/recording-link"),
+        Some(ROOT),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{link}");
     assert_eq!(link["hours"], 24);
     let url = link["url"].as_str().unwrap();
-    assert!(url.starts_with("http://localhost:8080/share/recordings/"), "{url}");
+    assert!(
+        url.starts_with("http://localhost:8080/share/recordings/"),
+        "{url}"
+    );
     let path = url.trim_start_matches("http://localhost:8080");
 
     // The link gets past every check (the test storage is offline, so the
@@ -59,30 +78,77 @@ async fn recording_links_expire_and_follow_the_setting() {
 
     // Shortening the lifetime does not end a link still inside it...
     let put = |hours: i64| json!({ "recording_link_hours": hours });
-    let (st, _) = call(app, "PUT", "/v1/settings/sharing", Some(ROOT), &[], Some(put(6))).await;
+    let (st, _) = call(
+        app,
+        "PUT",
+        "/v1/settings/sharing",
+        Some(ROOT),
+        &[],
+        Some(put(6)),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let (st, _) = call(app, "GET", path, None, &[], None).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     // ...but turning links off ends every one at once, and no new ones are made.
-    call(app, "PUT", "/v1/settings/sharing", Some(ROOT), &[], Some(put(0))).await;
+    call(
+        app,
+        "PUT",
+        "/v1/settings/sharing",
+        Some(ROOT),
+        &[],
+        Some(put(0)),
+    )
+    .await;
     let (st, _) = call(app, "GET", path, None, &[], None).await;
     assert_eq!(st, StatusCode::GONE);
-    let (st, body) = call(app, "POST", &format!("/v1/calls/{with}/recording-link"), Some(ROOT), &[], None).await;
+    let (st, body) = call(
+        app,
+        "POST",
+        &format!("/v1/calls/{with}/recording-link"),
+        Some(ROOT),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
 
     // A link made a day ago (signed the same way) has expired.
-    call(app, "PUT", "/v1/settings/sharing", Some(ROOT), &[], Some(put(24))).await;
+    call(
+        app,
+        "PUT",
+        "/v1/settings/sharing",
+        Some(ROOT),
+        &[],
+        Some(put(24)),
+    )
+    .await;
     let old = server::services::share::Link {
         call: common::ids::CallId(with),
         issued: chrono::Utc::now().timestamp() - 25 * 3600,
         expires: chrono::Utc::now().timestamp() - 3600,
     };
     let token = server::services::share::token(ROOT, &old);
-    let (st, _) = call(app, "GET", &format!("/share/recordings/{token}"), None, &[], None).await;
+    let (st, _) = call(
+        app,
+        "GET",
+        &format!("/share/recordings/{token}"),
+        None,
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::GONE);
 
     // Out-of-range settings are refused.
-    let (st, _): (StatusCode, Value) =
-        call(app, "PUT", "/v1/settings/sharing", Some(ROOT), &[], Some(put(721))).await;
+    let (st, _): (StatusCode, Value) = call(
+        app,
+        "PUT",
+        "/v1/settings/sharing",
+        Some(ROOT),
+        &[],
+        Some(put(721)),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }

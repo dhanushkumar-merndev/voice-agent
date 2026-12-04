@@ -5,7 +5,10 @@
 //! `platform_settings` under `providers` and win field by field. New prices
 //! apply to calls from then on; a call's cost is fixed when it ends.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicI64, Ordering},
+};
 
 use common::{
     assets::{LlmRate, Pricing, TokenUsage, TtsRate},
@@ -17,6 +20,19 @@ use sqlx::PgPool;
 
 /// Plivo's per-minute rate to Indian mobiles in USD (Plivo's price page).
 pub const DEFAULT_PLIVO_USD_PER_MIN: f64 = 0.00475;
+
+/// Real cost of a busy AI minute with the default models, in paise, for
+/// holding money before a call starts. Kept in step with the catalog by
+/// [`Catalog::publish_hold_rate`].
+static AI_HOLD_PAISE_PER_MIN: AtomicI64 = AtomicI64::new(100);
+
+/// The current hold rate for AI minutes (paise per minute).
+pub fn ai_hold_paise_per_min() -> i64 {
+    AI_HOLD_PAISE_PER_MIN.load(Ordering::Relaxed)
+}
+
+/// Fewest real calls before estimates use them instead of typical figures.
+pub const MIN_CALLS_FOR_ESTIMATE: usize = 10;
 
 /// The three kinds of model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -129,6 +145,13 @@ const SEED: &[Seed] = &[
         note: "Every voice speaks every language.",
         on: true,
     },
+    Seed {
+        kind: Kind::Tts,
+        id: "mira-tts",
+        label: "Mirai TTS",
+        note: "Default voice (neha) for 9 languages; Sarvam speaks if Mirai fails.",
+        on: true,
+    },
 ];
 
 /// The admin's changes (`platform_settings` key `providers`).
@@ -199,6 +222,8 @@ pub struct Defaults {
     pub llm_fallback: String,
     /// After-call work: lead details, reviews, prompt edits.
     pub llm_extract: String,
+    /// Voices (fixed by `config/voices.toml`; not editable here).
+    pub tts: String,
 }
 
 /// Prices and models in use.
@@ -323,6 +348,7 @@ impl Catalog {
             llm: pick("llm", &config.llm.model),
             llm_fallback: pick("llm_fallback", &config.llm.fallback_model),
             llm_extract: pick("llm_extract", &config.llm.extract_model),
+            tts: config.sarvam.tts_model.clone(),
         };
         Self {
             pricing: std::sync::Arc::new(pricing),
@@ -373,6 +399,84 @@ impl Catalog {
         )))
     }
 
+    /// Stores this catalog's busy-minute AI cost as the hold rate.
+    pub fn publish_hold_rate(&self) {
+        let d = &self.defaults;
+        let rs = (self
+            .per_minute(&UsagePerMin::HIGH, &d.stt, &d.llm, &d.tts)
+            .total()
+            * 100.0)
+            .ceil();
+        // Never below 50 paise, so a mispriced model cannot make holds free.
+        AI_HOLD_PAISE_PER_MIN.store((rs as i64).max(50), Ordering::Relaxed);
+    }
+
+    /// A model with its price, for the settings page and pickers.
+    pub fn model_json(&self, m: &Model) -> Value {
+        let p = &self.pricing;
+        let part = |u: &UsagePerMin| {
+            let parts = match m.kind {
+                Kind::Stt => self.per_minute(u, &m.id, "", ""),
+                Kind::Llm => self.per_minute(u, "", &m.id, ""),
+                Kind::Tts => self.per_minute(u, "", "", &m.id),
+            };
+            let v = match m.kind {
+                Kind::Stt => parts.stt,
+                Kind::Llm => parts.llm,
+                Kind::Tts => parts.tts,
+            };
+            (v * 100.0).round() / 100.0
+        };
+        let price = match m.kind {
+            Kind::Stt => serde_json::json!({ "inr_per_minute": p.stt.inr_per_minute }),
+            Kind::Llm => p.llm.get(&m.id).map_or(Value::Null, |r| {
+                serde_json::json!({
+                    "input_per_1m": r.input_per_1m,
+                    "cached_input_per_1m": r.cached_input_per_1m,
+                    "output_per_1m": r.output_per_1m,
+                })
+            }),
+            Kind::Tts => p.tts.get(&m.id).map_or(
+                Value::Null,
+                |r| serde_json::json!({ "inr_per_1k_chars": r.inr_per_1k_chars }),
+            ),
+        };
+        serde_json::json!({
+            "kind": m.kind,
+            "id": m.id,
+            "label": m.label,
+            "note": m.note,
+            "enabled": m.enabled,
+            "added": m.added,
+            "price": price,
+            "per_min_low": part(&UsagePerMin::LOW),
+            "per_min_high": part(&UsagePerMin::HIGH),
+        })
+    }
+
+    /// Low and high cost per minute for these models: the 25th and 75th
+    /// percentile of real calls when there are enough, else typical figures.
+    pub fn range(&self, samples: &[UsagePerMin], stt: &str, llm: &str, tts: &str) -> Range {
+        if samples.len() < MIN_CALLS_FOR_ESTIMATE {
+            return Range {
+                low: self.per_minute(&UsagePerMin::LOW, stt, llm, tts),
+                high: self.per_minute(&UsagePerMin::HIGH, stt, llm, tts),
+                from_calls: 0,
+            };
+        }
+        let mut all: Vec<Parts> = samples
+            .iter()
+            .map(|u| self.per_minute(u, stt, llm, tts))
+            .collect();
+        all.sort_by(|a, b| a.total().total_cmp(&b.total()));
+        let at = |q: f64| all[((all.len() - 1) as f64 * q).round() as usize];
+        Range {
+            low: at(0.25),
+            high: at(0.75),
+            from_calls: samples.len(),
+        }
+    }
+
     /// Cost per minute of a call at `usage` per minute, by part.
     pub fn per_minute(&self, u: &UsagePerMin, stt: &str, llm: &str, tts: &str) -> Parts {
         let p = &self.pricing;
@@ -395,6 +499,17 @@ impl Catalog {
                 .plivo_to_inr(self.plivo_usd_per_min * u.phone_factor),
         }
     }
+}
+
+/// Low and high cost per minute.
+#[derive(Debug, Clone, Copy)]
+pub struct Range {
+    /// Quiet call.
+    pub low: Parts,
+    /// Busy call.
+    pub high: Parts,
+    /// Real calls behind it (0 = typical figures).
+    pub from_calls: usize,
 }
 
 /// Use per minute of call.
@@ -462,6 +577,47 @@ impl Parts {
             tts: self.tts * k,
             phone: self.phone * k,
         }
+    }
+}
+
+/// Use per minute of recent completed AI calls of 30 seconds or more
+/// (newest 500 in the last 60 days), for estimates.
+pub async fn recent_usage(db: &PgPool) -> Result<Vec<UsagePerMin>, AppError> {
+    let rows: Vec<(i32, f64, i32, Value)> = sqlx::query_as(
+        "SELECT duration_secs, COALESCE(stt_seconds, 0), COALESCE(tts_chars, 0), llm_usage \
+         FROM calls WHERE status = 'completed' AND duration_secs >= 30 \
+           AND llm_usage IS NOT NULL AND llm_usage <> '{}'::jsonb \
+           AND created_at > now() - interval '60 days' \
+         ORDER BY created_at DESC LIMIT 500",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(secs, stt, tts, llm)| usage_per_min(secs, stt, tts, &llm))
+        .collect())
+}
+
+/// One call's use, per minute of the call.
+fn usage_per_min(secs: i32, stt_secs: f64, tts_chars: i32, llm: &Value) -> UsagePerMin {
+    let mins = f64::from(secs.max(1)) / 60.0;
+    let (mut prompt, mut cached, mut output) = (0.0, 0.0, 0.0);
+    if let Some(models) = llm.as_object() {
+        for u in models.values() {
+            let n = |k: &str| u.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            prompt += n("prompt_tokens");
+            cached += n("cached_prompt_tokens");
+            output += n("completion_tokens");
+        }
+    }
+    UsagePerMin {
+        stt_secs: stt_secs / mins,
+        tts_chars: f64::from(tts_chars) / mins,
+        input: (prompt - cached).max(0.0) / mins,
+        cached: cached / mins,
+        output: output / mins,
+        // Plivo bills each started minute.
+        phone_factor: mins.ceil() / mins,
     }
 }
 
@@ -649,6 +805,53 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"))
     }
 
+    #[test]
+    fn estimate_range_uses_real_calls_when_there_are_enough() {
+        let c = Catalog::build(&base(), &config(), Settings::default());
+        let d = c.defaults.clone();
+        let typical = c.range(&[], &d.stt, &d.llm, &d.tts);
+        assert_eq!(typical.from_calls, 0);
+        assert!(typical.low.total() < typical.high.total());
+        // 12 calls, each a bit busier than the last.
+        let calls: Vec<UsagePerMin> = (1..=12)
+            .map(|i| {
+                let k = f64::from(i);
+                UsagePerMin {
+                    stt_secs: 10.0 + k,
+                    tts_chars: 200.0 + 20.0 * k,
+                    input: 3_000.0 + 500.0 * k,
+                    cached: 10_000.0,
+                    output: 150.0 + 10.0 * k,
+                    phone_factor: 1.0,
+                }
+            })
+            .collect();
+        let real = c.range(&calls, &d.stt, &d.llm, &d.tts);
+        assert_eq!(real.from_calls, 12);
+        assert!(real.low.total() < real.high.total());
+        // Fewer than the minimum: typical figures again.
+        assert_eq!(c.range(&calls[..9], &d.stt, &d.llm, &d.tts).from_calls, 0);
+        // A pricier LLM costs more for the same calls.
+        let big = c.range(&calls, &d.stt, "glm5.3", &d.tts);
+        assert!(big.high.llm > real.high.llm);
+    }
+
+    #[test]
+    fn usage_per_minute_from_a_call_record() {
+        let llm = serde_json::json!({
+            "sarvam-105b-conversations": { "prompt_tokens": 1200, "cached_prompt_tokens": 1000, "completion_tokens": 60 },
+            "gemma4": { "prompt_tokens": 300, "completion_tokens": 30 },
+        });
+        // 90 seconds: 1.5 minutes, billed by Plivo as 2.
+        let u = usage_per_min(90, 30.0, 600, &llm);
+        assert!((u.stt_secs - 20.0).abs() < 1e-9);
+        assert!((u.tts_chars - 400.0).abs() < 1e-9);
+        assert!((u.input - 500.0 / 1.5).abs() < 1e-9);
+        assert!((u.cached - 1000.0 / 1.5).abs() < 1e-9);
+        assert!((u.output - 60.0).abs() < 1e-9);
+        assert!((u.phone_factor - 2.0 / 1.5).abs() < 1e-9);
+    }
+
     fn base() -> Pricing {
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/pricing.toml");
@@ -769,8 +972,8 @@ mod tests {
         );
         let big = c.per_minute(&UsagePerMin::LOW, "saaras:v4", "glm5.3", "bulbul:v4-flash");
         assert!(big.llm > lo.llm * 5.0);
-        // Phone: $0.00475 at ₹91.4.
-        assert!((lo.phone - 0.00475 * 91.4).abs() < 1e-9);
+        // Phone: $0.00475 at ₹80 (₹0.19 per 30 s).
+        assert!((lo.phone - 0.00475 * 80.0).abs() < 1e-9);
         assert!((hi.times(30.0).total() - hi.total() * 30.0).abs() < 1e-9);
     }
 }

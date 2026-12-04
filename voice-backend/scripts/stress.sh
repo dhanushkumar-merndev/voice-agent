@@ -51,8 +51,8 @@ for size in $SIZES; do
   # ---- money safety checks: all must pass before any call ----
   [[ $(docker network inspect voice-stress_offline -f '{{.Internal}}') == true ]] \
     || fail "the test network is not internal"
-  if docker exec "$SERVER" env | grep -qE '^(SARVAM|PLIVO)_'; then
-    fail "the test server has Sarvam/Plivo settings"
+  if docker exec "$SERVER" env | grep -qE '^(SARVAM|PLIVO|MIRAI)'; then
+    fail "the test server has Sarvam/Plivo/Mirai settings"
   fi
   [[ $(docker exec "$SERVER" printenv PROVIDER_MODE) == fake ]] || fail "PROVIDER_MODE is not fake"
   "${COMPOSE[@]}" run --rm -T load --check-offline || fail "the test network can reach the internet"

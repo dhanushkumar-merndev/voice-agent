@@ -308,6 +308,20 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
     })
 }
 
+/// The Mirai Voice Infra TTS model (sent to `POST /v1/audio/speech`).
+pub const MIRAI_MODEL: &str = "mira-tts";
+
+/// Mirai's built-in voices (`GET /v2/voices`, 2026-12-03). A speaker not in
+/// this list is not a Mirai voice (custom Mirai voices start with `cv_`).
+pub const MIRAI_VOICES: &[&str] = &[
+    "neha", "anjali", "ami", "ankit", "ashu", "shruti", "sameer", "munshi", "tanvi",
+];
+
+/// `true` if `speaker` can be sent to Mirai.
+pub fn is_mirai_voice(speaker: &str) -> bool {
+    MIRAI_VOICES.contains(&speaker) || speaker.starts_with("cv_")
+}
+
 /// Language → TTS voice mapping from `voices.toml`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -339,6 +353,20 @@ pub struct VoiceEntry {
     /// adjusts the pace (see [`Tone::pace_factor`]).
     #[serde(default)]
     pub tones: HashMap<Tone, ToneEntry>,
+    /// Another provider's voice for this language, used when `model` is
+    /// `mira-tts` and Mirai fails (or has no key), and for a per-call
+    /// speaker that is not a Mirai voice.
+    pub fallback: Option<FallbackEntry>,
+}
+
+/// A language's fallback voice (`fallback = { model, speaker }`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackEntry {
+    /// TTS model, e.g. `bulbul:v4-flash`.
+    pub model: String,
+    /// Speaker ID valid for that model.
+    pub speaker: String,
 }
 
 /// How a reply should sound. The LLM picks one per reply; calls start neutral.
@@ -423,6 +451,27 @@ impl VoiceMap {
         entry.name.as_ref().and(entry.intro.as_deref())
     }
 
+    /// Fallback voices for languages that speak on Mirai, by language.
+    pub fn fallback_voices(&self) -> HashMap<String, Voice> {
+        self.languages
+            .iter()
+            .filter_map(|(lang, e)| {
+                let fb = e.fallback.as_ref()?;
+                Some((
+                    lang.clone(),
+                    Voice {
+                        language: lang.clone(),
+                        model: fb.model.clone(),
+                        speaker: fb.speaker.clone(),
+                        // Sarvam's voices are slower than Mirai's: the
+                        // language's pace is tuned for Mirai, not for them.
+                        pace: 1.0,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     fn own_entry(&self, language: &str, voice: &Voice) -> Option<&VoiceEntry> {
         let entry = self.languages.get(language)?;
         let person = |s: &str| s.split('_').next().unwrap_or_default().to_owned();
@@ -458,9 +507,16 @@ impl VoiceMap {
                 self.languages.get(&self.fallback_language),
             ),
         };
-        let model = entry
+        let mut model = entry
             .and_then(|e| e.model.clone())
             .unwrap_or_else(|| default_model.to_owned());
+        // A per-call speaker from another provider (an agent saved with a
+        // Sarvam voice) keeps working: it speaks on the fallback's model.
+        if let (Some(s), Some(fb)) = (speaker_override, entry.and_then(|e| e.fallback.as_ref())) {
+            if model == MIRAI_MODEL && !is_mirai_voice(s) {
+                model.clone_from(&fb.model);
+            }
+        }
         let base_pace = entry.and_then(|e| e.pace).unwrap_or(1.0);
         let tone_entry = entry.and_then(|e| e.tones.get(&tone));
         let own_speaker = entry.map(|e| e.speaker.as_str());
@@ -809,22 +865,49 @@ mod tests {
     #[test]
     fn voice_resolution() {
         let assets = repo_assets();
+        // Mirai's neha speaks Hindi (2026-12-03).
         let v = assets.voices.resolve("hi-IN", "bulbul:v4-flash", None);
-        assert_eq!(v.model, "bulbul:v4-flash");
-        assert_eq!(v.speaker, "aparna_hi_customer");
-
-        // Malayalam has no v4 Flash personas: model override to v3.
+        assert_eq!(v.model, MIRAI_MODEL);
+        assert_eq!(v.speaker, "neha");
         let ml = assets.voices.resolve("ml-IN", "bulbul:v4-flash", None);
-        assert_eq!(ml.model, "bulbul:v3");
+        assert_eq!(ml.model, MIRAI_MODEL);
+
+        // Mirai has no Punjabi or Odia: Sarvam.
+        let pa = assets.voices.resolve("pa-IN", "bulbul:v4-flash", None);
+        assert_eq!(pa.model, "bulbul:v4-flash");
+        let od = assets.voices.resolve("od-IN", "bulbul:v4-flash", None);
+        assert_eq!(od.model, "bulbul:v3");
+
+        // Every Mirai language has a Sarvam voice to fall back on.
+        let fb = assets.voices.fallback_voices();
+        for (lang, e) in &assets.voices.languages {
+            if e.model.as_deref() == Some(MIRAI_MODEL) {
+                let f = fb
+                    .get(lang)
+                    .unwrap_or_else(|| panic!("{lang} has no fallback"));
+                assert!(f.model.starts_with("bulbul:"), "{lang}: {f:?}");
+                assert!(assets.pricing.tts.contains_key(&f.model), "{lang}: {f:?}");
+            }
+        }
 
         // Unmapped language uses the fallback language's voice.
         let unknown = assets.voices.resolve("sa-IN", "bulbul:v4-flash", None);
         assert_eq!(unknown.language, assets.voices.fallback_language);
 
+        // A per-call Sarvam speaker speaks on the fallback's model...
         let custom = assets
             .voices
             .resolve("hi-IN", "bulbul:v4-flash", Some("ritu_hi_customer"));
         assert_eq!(custom.speaker, "ritu_hi_customer");
+        assert_eq!(custom.model, "bulbul:v4-flash");
+        // ...and another Mirai voice stays on Mirai.
+        let anjali = assets
+            .voices
+            .resolve("hi-IN", "bulbul:v4-flash", Some("anjali"));
+        assert_eq!(
+            (anjali.model.as_str(), anjali.speaker.as_str()),
+            (MIRAI_MODEL, "anjali")
+        );
     }
 
     #[test]
@@ -864,18 +947,16 @@ mod tests {
 
         // Male voices carry their own name; any style of that voice keeps it.
         let repo = repo_assets().voices;
-        let ta = repo.resolve("ta-IN", m, None);
-        assert_eq!(repo.agent_name("ta-IN", &ta), Some("Gokul"));
-        assert!(repo
-            .intro("ta-IN", &ta)
-            .is_some_and(|i| i.contains("கோகுல்")));
+        let pa = repo.resolve("pa-IN", m, None);
+        assert_eq!(repo.agent_name("pa-IN", &pa), Some("Anand"));
+        assert!(repo.intro("pa-IN", &pa).is_some_and(|i| i.contains("ਆਨੰਦ")));
         let en = repo.resolve("en-IN", m, None);
         assert_eq!(repo.agent_name("en-IN", &en), None);
         let other = Voice {
-            speaker: "aravind_ta_ads".into(),
-            ..ta
+            speaker: "harpreet_pa_customer".into(),
+            ..pa
         };
-        assert_eq!(repo.agent_name("ta-IN", &other), None);
+        assert_eq!(repo.agent_name("pa-IN", &other), None);
         assert_eq!(Tone::from_tag("angry"), None);
     }
 
